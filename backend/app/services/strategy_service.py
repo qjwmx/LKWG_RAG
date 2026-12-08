@@ -33,7 +33,7 @@ import json
 import logging
 from collections.abc import Iterator
 
-from app.services import checkpoint, roco_store, strategy_graph, web_search
+from app.services import agent_common, checkpoint, roco_store, strategy_graph, web_search
 
 logger = logging.getLogger(__name__)
 
@@ -118,11 +118,7 @@ def strategy_stream(
                 # 这里是第二层保险。
                 if meta.get("langgraph_node") != "writer":
                     continue
-                content = getattr(chunk, "content", "")
-                if isinstance(content, list):
-                    content = "".join(
-                        p.get("text", "") if isinstance(p, dict) else str(p) for p in content
-                    )
+                content = agent_common.extract_chunk_text(chunk)
                 if not content:
                     continue
                 emitted_any = True

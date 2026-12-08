@@ -36,16 +36,20 @@
   default: true;
   color-scheme: light;
 
-  --color-primary: oklch(52% 0.16 258);
-  --color-primary-content: oklch(98% 0.01 258);
-  --color-secondary: oklch(58% 0.13 200);
-  --color-secondary-content: oklch(98% 0.01 200);
-  --color-accent: oklch(62% 0.15 160);
-  --color-accent-content: oklch(98% 0.01 160);
+  --color-base-100: oklch(100% 0 0);
+  --color-base-200: oklch(97.6% 0.002 90);
+  --color-base-300: oklch(94.2% 0.003 90);
+  --color-base-content: oklch(20% 0.008 260);
+  --color-primary: oklch(48% 0.14 256);
+  --color-primary-content: oklch(99% 0.005 256);
+  --color-secondary: oklch(54% 0.11 205);
+  --color-secondary-content: oklch(99% 0.005 205);
+  --color-accent: oklch(58% 0.13 162);
+  --color-accent-content: oklch(99% 0.005 162);
 
-  --radius-box: 0.625rem;
-  --radius-field: 0.375rem;
-  --radius-selector: 0.375rem;
+  --radius-box: 0.875rem;
+  --radius-field: 0.625rem;
+  --radius-selector: 0.5rem;
   --border: 1px;
   --depth: 0;
   --noise: 0;
@@ -56,16 +60,20 @@
   prefersdark: true;
   color-scheme: dark;
 
-  --color-primary: oklch(70% 0.14 258);
-  --color-primary-content: oklch(18% 0.03 258);
-  --color-secondary: oklch(72% 0.11 200);
-  --color-secondary-content: oklch(18% 0.03 200);
-  --color-accent: oklch(74% 0.13 160);
-  --color-accent-content: oklch(18% 0.03 160);
+  --color-base-100: oklch(18% 0.006 260);
+  --color-base-200: oklch(14.5% 0.006 260);
+  --color-base-300: oklch(23% 0.008 260);
+  --color-base-content: oklch(93% 0.004 260);
+  --color-primary: oklch(72% 0.13 256);
+  --color-primary-content: oklch(16% 0.02 256);
+  --color-secondary: oklch(73% 0.1 205);
+  --color-secondary-content: oklch(16% 0.02 205);
+  --color-accent: oklch(74% 0.12 162);
+  --color-accent-content: oklch(16% 0.02 162);
 
-  --radius-box: 0.625rem;
-  --radius-field: 0.375rem;
-  --radius-selector: 0.375rem;
+  --radius-box: 0.875rem;
+  --radius-field: 0.625rem;
+  --radius-selector: 0.5rem;
   --border: 1px;
   --depth: 0;
   --noise: 0;
@@ -198,6 +206,10 @@
   /* 头部高度：全站 4 处 h-[calc(100vh-3.5rem)] 与 AppShell 的 h-14 是隐式耦合，
      改一处忘一处就会高度错位。抽成变量后只有一个来源。 */
   --shell-header-h: 3.5rem;
+  /* Apple / Notion 风格柔和弥散阴影，无生硬黑边 */
+  --surface-shadow: 0 1px 2px oklch(0% 0 0 / 0.03), 0 2px 8px oklch(0% 0 0 / 0.03);
+  --surface-shadow-hover: 0 6px 20px oklch(0% 0 0 / 0.06), 0 2px 6px oklch(0% 0 0 / 0.04);
+  --surface-shadow-elevated: 0 10px 30px oklch(0% 0 0 / 0.06), 0 2px 6px oklch(0% 0 0 / 0.03);
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 140ms;
@@ -414,6 +426,26 @@
   background-color: color-mix(in oklch, var(--color-base-100) var(--surface-alpha), transparent);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-box);
+  box-shadow: var(--surface-shadow);
+}
+
+/* 重点容器（欢迎卡、已选精灵卡、报告主区）：更强的层次感与微高光顶边 */
+@utility surface-elevated {
+  background-color: color-mix(in oklch, var(--color-base-100) var(--surface-alpha), transparent);
+  border: 1px solid var(--hairline);
+  border-radius: calc(var(--radius-box) + 0.125rem);
+  box-shadow: var(--surface-shadow-elevated);
+}
+
+/* 品牌徽章：靛蓝到青蓝的柔和渐变（oklab 空间插值，不绕经品红） */
+@utility brand-badge {
+  background: linear-gradient(
+    135deg,
+    var(--color-primary) 0%,
+    color-mix(in oklab, var(--color-primary) 55%, var(--color-secondary)) 100%
+  );
+  color: var(--color-primary-content);
+  box-shadow: 0 4px 14px color-mix(in oklab, var(--color-primary) 30%, transparent);
 }
 
 /* 顶栏 / 侧栏这类"内容会从下面滚过去"的常驻骨架。
@@ -439,10 +471,12 @@
   transition:
     border-color var(--dur-fast) var(--ease-out),
     transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out);
 
   &:hover {
     border-color: var(--hairline-strong);
+    box-shadow: var(--surface-shadow-hover);
     transform: translateY(-2px);
   }
 }
@@ -479,9 +513,12 @@ body,
 
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei",
-    "PingFang SC", "Hiragino Sans GB", sans-serif;
+  background-color: var(--color-base-200);
+  color: var(--color-base-content);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 /* ===========================================================================

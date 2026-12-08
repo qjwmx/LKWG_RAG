@@ -133,7 +133,7 @@ export interface ChunksResult {
 
 export interface UploadedItem {
   file_name: string
-  status: 'success' | 'duplicate' | 'failed'
+  status: 'success' | 'processing' | 'duplicate' | 'failed'
   message: string
   document_id: string | null
 }

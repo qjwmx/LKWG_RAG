@@ -62,12 +62,22 @@ export interface StreamOptions {
   category?: string
   /** 本轮是否允许联网检索。**由用户界面上的高亮开关决定**。 */
   use_web?: boolean
+  /** true 时走快速问答（单次混合检索直出正文，跳过多 Agent 拆解与复核）。 */
+  fast_mode?: boolean
   signal?: AbortSignal
   onEvent: (event: SseEvent) => void
 }
 
 export async function streamChat(options: StreamOptions): Promise<void> {
-  const { question, session_id, category = '全部', use_web = false, signal, onEvent } = options
+  const {
+    question,
+    session_id,
+    category = '全部',
+    use_web = false,
+    fast_mode = false,
+    signal,
+    onEvent,
+  } = options
 
   const response = await fetch('/api/v1/chat/chat', {
     method: 'POST',
@@ -76,7 +86,7 @@ export async function streamChat(options: StreamOptions): Promise<void> {
       Accept: 'text/event-stream',
       ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
     },
-    body: JSON.stringify({ question, session_id, category, stream: true, use_web }),
+    body: JSON.stringify({ question, session_id, category, stream: true, use_web, fast_mode }),
     signal,
   })
 

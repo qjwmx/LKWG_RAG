@@ -76,7 +76,8 @@ from app.config import (
     QUESTION_TYPE_LABELS,
     settings,
 )
-from app.services import storage, vector_store, web_search
+from app.services import agent_common, roco_store, storage, vector_store, web_search
+from app.services.agent_common import ResearchPlan, ResearchUnit
 
 logger = logging.getLogger(__name__)
 
@@ -121,20 +122,6 @@ _TYPE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 # --------------------------------------------------------------------------- 结构化输出模型
 
 
-class ResearchUnit(BaseModel):
-    """一个研究单元。Planner 拆解出来的子问题。"""
-
-    topic: str = Field(description="要检索的具体问题，一句话，必须可独立回答")
-    reason: str = Field(description="为什么这个子问题对最终结论必要")
-
-
-class ResearchPlan(BaseModel):
-    """Planner 的输出。"""
-
-    brief: str = Field(description="把用户问题重述成具体、可检索的研究简报")
-    units: list[ResearchUnit] = Field(description="拆解出的研究单元，2-3 个")
-
-
 class Finding(BaseModel):
     """Researcher 的输出：一条带出处的发现。"""
 
@@ -144,15 +131,9 @@ class Finding(BaseModel):
     evidence: list[str] = Field(description="支撑证据，每条注明来自哪份文档")
 
 
-class ReviewVerdict(BaseModel):
-    """Reviewer 的裁决。"""
+class ReviewVerdict(agent_common.ReviewVerdict):
+    """Reviewer 的裁决（对话模式补充 factual_issue 字段）。"""
 
-    verdict: Literal["pass", "revise"] = Field(description="pass 表示可以定稿")
-    notes: str = Field(default="", description="给 Writer 的修改意见")
-    evidence_gaps: list[str] = Field(
-        default_factory=list,
-        description="证据缺口。非空且无法靠改写弥补时，会退回 Researcher 补证",
-    )
     factual_issue: bool = Field(
         default=False,
         description="回答里是否编造了资料中没有的精灵/技能/数值。只有确属编造才填 true",
@@ -177,9 +158,15 @@ class RagState(TypedDict, total=False):
     is_admin: bool
     # 本轮是否允许联网检索。用户在界面上显式打开（Tavily 按次计费）。
     use_web: bool
+    # 快速问答模式：单次混合检索直出正文，跳过 Planner / Researcher 摘要 / Reviewer。
+    fast_mode: bool
 
-    # ---- 预检 ----
+    # ---- 预检与查询增强 ----
     precheck_count: int
+    # 经过多轮指代消解后的独立检索词（首轮或独立问句等于原 question）
+    effective_question: str
+    # 从结构化领域表（pets / skills / type_matchup / lineups）命中的精确事实
+    domain_context: str
 
     # ---- Planner ----
     brief: str
@@ -225,37 +212,8 @@ class RagState(TypedDict, total=False):
 
 
 def get_chat_model(tags: list[str] | None = None, temperature: float | None = None):
-    """构造对话模型。
-
-    走 ``langchain-openai`` 的 ``ChatOpenAI``，因此任何 OpenAI 兼容端点都能用
-    （DeepSeek、vLLM、One-API 等），换供应商只需改 ``.env``。
-
-    ``tags`` 挂在**模型构造**上而不是 ``with_structured_output`` 上：
-    ``with_structured_output`` 不接受 ``tags`` 关键字，传了会被当成绑定参数
-    吞掉、静默失效——表现为结构化调用的 JSON 混进正文流。
-    """
-    if not settings.llm_api_key:
-        raise RuntimeError(
-            "未配置 LLM_API_KEY，无法调用对话模型。请在 backend/.env 里填写。"
-        )
-    from langchain_openai import ChatOpenAI
-
-    from app.observability import LLM_HANDLER
-
-    return ChatOpenAI(
-        model=settings.llm_model,
-        base_url=settings.llm_base_url,
-        api_key=settings.llm_api_key,
-        temperature=settings.llm_temperature if temperature is None else temperature,
-        tags=tags or [],
-        # 可观测性回调。**在构造处绑定一次**，于是所有调用路径（含
-        # ``with_structured_output``）自动覆盖，不必在每个节点里传 config。
-        #
-        # 是模块级单例：每次 new 一个 handler 就无法把 start/end 配对，
-        # 耗时与 token 都会算错。也**不要**在 invoke 时再传一遍 callbacks——
-        # 那会让同一次调用被记录两次（token 翻倍）。
-        callbacks=[LLM_HANDLER],
-    )
+    """构造对话模型（委托给 ``agent_common.build_chat_model``，保留模块级入口便于测试 monkeypatch）。"""
+    return agent_common.build_chat_model(tags=tags, temperature=temperature)
 
 
 def _structured(schema):
@@ -302,7 +260,7 @@ def planner(state: RagState) -> dict:
     没有任何信息增益。跳过它能让首个正文 token 早约 1.7 秒出现。
     """
     writer = get_stream_writer()
-    question = state["question"]
+    question = state.get("effective_question") or state["question"]
     available = state.get("precheck_count") or 0
 
     if available <= PLANNER_SKIP_THRESHOLD:
@@ -599,13 +557,17 @@ def analyst(state: RagState) -> dict:
 
 
 def _build_context(hits: list[dict]) -> str:
+    """用邻域窗口扩展（Small-to-Big）拼接上下文，保留前后相邻切片以防跨段截断。"""
+    selected = hits[: settings.max_reference_documents]
+    expanded = vector_store.expand_hits_with_neighbors(selected, window=1, max_chars=1200)
     blocks = []
-    for index, hit in enumerate(hits[: settings.max_reference_documents], start=1):
+    for index, hit in enumerate(expanded, start=1):
+        body = hit.get("expanded_content") or hit.get("content") or ""
         blocks.append(
             f"[{index}] 标题：{hit['title']}\n"
             f"分类：{hit['category']} | 版本：{hit['version']} | "
             f"相似度得分：{hit['score']:.4f}\n"
-            f"内容：{hit['content'][:600]}"
+            f"内容：{body[:1200]}"
         )
     return "\n\n".join(blocks)
 
@@ -691,11 +653,18 @@ def generate(state: RagState) -> dict:
             ("human", "{payload}"),
         ]
     )
+    domain_block = (state.get("domain_context") or "").strip()
     payload = (
         f"当前任务类型：{state.get('question_type', '')}\n"
         f"当前分类过滤：{state.get('category', '全部')}\n\n"
-        f"参考材料如下：\n{state.get('context', '')}\n\n"
-        f"检索结论：\n{state.get('analysis', '')}\n\n"
+    )
+    if domain_block:
+        payload += (
+            f"结构化图鉴与属性克制数据（精确事实，优先级最高）：\n{domain_block}\n\n"
+        )
+    payload += (
+        f"参考材料如下：\n{state.get('context', '') or '（无文档切片）'}\n\n"
+        f"检索结论：\n{state.get('analysis', '') or '（无）'}\n\n"
     )
     if web_block:
         payload += (
@@ -780,6 +749,11 @@ def reviewer(state: RagState) -> dict:
             f"用户问题：{state['question']}\n\n"
             f"## 回答\n{answer[:4000]}\n\n"
             f"## 可用证据\n{state.get('analysis') or '（无）'}\n\n"
+            + (
+                f"## 结构化图鉴与克制数据\n{state.get('domain_context')}\n\n"
+                if state.get("domain_context")
+                else ""
+            )
             + (
                 f"## 联网资料（未经验证）\n"
                 f"{web_search.render_block(state.get('web_results') or [])}\n\n"
@@ -960,29 +934,139 @@ def _format_reference_markdown(references: list[dict]) -> str:
     return "\n".join(lines)
 
 
+_ANAPHORA_CUES = (
+    "它",
+    "他",
+    "她",
+    "这只",
+    "这套",
+    "这个",
+    "那个",
+    "上面",
+    "刚才",
+    "换成",
+    "那如果",
+    "还有吗",
+    "还有呢",
+    "怕什么",
+    "怕哪",
+)
+
+
+def _needs_contextualize(question: str) -> bool:
+    """判断追问是否含指代/省略，独立完整问句直接跳过以实现零额外延迟。"""
+    q = (question or "").strip()
+    if not q:
+        return False
+    return any(cue in q for cue in _ANAPHORA_CUES)
+
+
+def _contextualize_query(question: str, logs: list[dict]) -> str:
+    """条件式历史感知查询改写：把含指代的追问改写成可独立检索的完整问句。"""
+    if not logs or not _needs_contextualize(question):
+        return question
+    recent = logs[-2:]
+    history_text = "\n".join(
+        f"用户：{item.get('question', '')}\n助手：{(item.get('answer') or '')[:240]}"
+        for item in recent
+    )
+    try:
+        model = get_chat_model(tags=["nostream"], temperature=0.0)
+        resp = model.invoke(
+            [
+                (
+                    "system",
+                    "根据对话历史，把用户最新的追问改写成一句脱离上下文也能独立理解的简洁检索问句。"
+                    "只输出改写后的问句本身，不要回答问题、不要加引号或多余解释。",
+                ),
+                ("human", f"历史对话：\n{history_text}\n\n最新追问：{question}"),
+            ]
+        )
+        rewritten = agent_common.extract_chunk_text(resp).strip()
+        first_line = next((line.strip() for line in rewritten.splitlines() if line.strip()), "")
+        # 防止模型输出长段落或 Markdown 标题污染检索词
+        if first_line and len(first_line) <= 120 and not first_line.startswith("#"):
+            return first_line
+    except Exception:  # noqa: BLE001 - 改写失败降级使用原问句
+        logger.debug("多轮指代改写失败，降级使用原问题", exc_info=True)
+    return question
+
+
 def route_after_retrieve(state: RagState) -> str:
-    """条件边：预检为空就直接走"资料不足"，不启动五 Agent 流水线。
+    """条件边：预检为空且无结构化领域事实时直接走"资料不足"，不启动五 Agent 流水线。"""
+    has_local = bool(state.get("precheck_count") or 0) or bool(state.get("domain_context"))
+    if not has_local and not state.get("use_web"):
+        return "no_evidence"
+    if state.get("fast_mode"):
+        return "fast_retrieve"
+    return "planner"
 
-    这是**成本护栏**：知识库为空时，五 Agent 会花 1 次 Planner + N 次
-    Researcher 的模型调用，最后得出一个"没资料"的结论——既慢又费钱。
 
-    **但用户开了联网时不能短路**：本地库为空恰恰是最需要联网的情况，
-    短路掉就等于"开关点了没反应"。这时照常走流水线，
-    由联网结果兜住。成本上也可接受——用户是显式要求联网的。
-    """
-    if state.get("precheck_count") or 0:
-        return "planner"
-    return "planner" if state.get("use_web") else "no_evidence"
+def fast_retrieve(state: RagState) -> dict:
+    """快速路径：单次混合检索，不调 Planner / Researcher / Analyst 模型，直接拼上下文给 Writer。"""
+    writer = get_stream_writer()
+    question = state.get("effective_question") or state["question"]
+    writer(
+        {
+            "type": "agent_status",
+            "agent": "Researcher",
+            "unit_id": "fast",
+            "stage": "retrieving",
+            "detail": f"快速混合检索：{question[:40]}",
+            "percent": 35,
+        }
+    )
+
+    hits = (
+        _retrieve_for_unit(
+            {
+                "unit_id": "fast",
+                "category": state.get("category") or "全部",
+                "username": state.get("username") or "",
+                "is_admin": bool(state.get("is_admin")),
+            },
+            question,
+        )
+        if (state.get("precheck_count") or 0) > 0
+        else []
+    )
+    references = _build_references(hits)
+    context = _build_context(hits)
+
+    has_any = bool(references or state.get("web_results") or state.get("domain_context"))
+    writer(
+        {
+            "type": "agent_status",
+            "agent": "Researcher",
+            "unit_id": "fast",
+            "stage": "done" if has_any else "empty",
+            "detail": (
+                f"命中 {len(references)} 份参考文档，直接撰写回答"
+                if references
+                else ("命中结构化图鉴数据，直接撰写回答" if state.get("domain_context") else "未命中本地切片")
+            ),
+            "percent": 55,
+        }
+    )
+    return {
+        "hits": hits,
+        "references": references,
+        "context": context,
+        "analysis": "",
+        "evidence_gaps": [],
+    }
+
+
+def route_after_generate(state: RagState) -> str:
+    """快速模式跳过 Reviewer 复核，直接落库。"""
+    if state.get("fast_mode"):
+        return "persist"
+    return "reviewer"
 
 
 def route_after_analyst(state: RagState) -> str:
-    """条件边：有材料才走模型，否则走固定文案。
-
-    **材料 = 本地引用 ∪ 联网结果**。只看本地引用的话，用户开着联网
-    而本地库恰好没有相关内容时会被短路到"资料不足"——那正是他最需要
-    联网的场景，却一次都没搜。这是"开关点了没反应"最隐蔽的一种成因。
-    """
-    if state.get("references") or state.get("web_results"):
+    """条件边：有材料（本地引用 ∪ 结构化图鉴 ∪ 联网结果）才走模型，否则走固定文案。"""
+    if state.get("references") or state.get("web_results") or state.get("domain_context"):
         return "generate"
     return "no_evidence"
 
@@ -1018,11 +1102,17 @@ def retrieve(state: RagState) -> dict:
         include_all=bool(state.get("is_admin")),
     )
 
+    raw_question = state.get("question") or ""
+    effective_question = _contextualize_query(raw_question, logs)
+    domain_context = roco_store.lookup_domain_context(effective_question)
+
     result: dict = {
         "messages": messages,
         "units": [],
         "evidence_gaps": [],
         "precheck_count": available,
+        "effective_question": effective_question,
+        "domain_context": domain_context,
     }
 
     # 联网：**只在用户显式打开且服务端可用时**才真的发请求。
@@ -1041,7 +1131,7 @@ def retrieve(state: RagState) -> dict:
             }
         )
         try:
-            results = web_search.search(state.get("question") or "")
+            results = web_search.search(effective_question)
         except web_search.WebSearchError as exc:
             logger.warning("联网检索不可用：%s", exc)
             result["web_error"] = str(exc)
@@ -1083,6 +1173,7 @@ def build_graph():
     builder = StateGraph(RagState)
     builder.add_node("classify", classify)
     builder.add_node("retrieve", retrieve)
+    builder.add_node("fast_retrieve", fast_retrieve)
     builder.add_node("planner", planner)
     builder.add_node("researcher", researcher)
     builder.add_node("analyst", analyst)
@@ -1093,11 +1184,20 @@ def build_graph():
 
     builder.add_edge(START, "classify")
     builder.add_edge("classify", "retrieve")
-    # 预检为空时直接短路到 no_evidence，不启动五 Agent 流水线
+    # 预检为空时直接短路到 no_evidence；fast_mode 走单次混合检索直出正文
     builder.add_conditional_edges(
         "retrieve",
         route_after_retrieve,
-        {"planner": "planner", "no_evidence": "no_evidence"},
+        {
+            "planner": "planner",
+            "fast_retrieve": "fast_retrieve",
+            "no_evidence": "no_evidence",
+        },
+    )
+    builder.add_conditional_edges(
+        "fast_retrieve",
+        route_after_analyst,
+        {"generate": "generate", "no_evidence": "no_evidence"},
     )
     # 注意 path_map：dispatch_after_planner 返回 Send 列表（扇出）。
     builder.add_conditional_edges("planner", dispatch_after_planner, ["researcher"])
@@ -1111,7 +1211,11 @@ def build_graph():
     )
     # 无依据路径不复核：固定文案没什么可审的，白花一次模型调用
     builder.add_edge("no_evidence", "persist")
-    builder.add_edge("generate", "reviewer")
+    builder.add_conditional_edges(
+        "generate",
+        route_after_generate,
+        {"persist": "persist", "reviewer": "reviewer"},
+    )
     builder.add_conditional_edges(
         "reviewer",
         route_after_review,
@@ -1137,6 +1241,7 @@ def initial_state(
     is_admin: bool,
     max_revisions: int = DEFAULT_MAX_REVISIONS,
     use_web: bool = False,
+    fast_mode: bool = False,
 ) -> RagState:
     return RagState(
         question=question,
@@ -1145,7 +1250,10 @@ def initial_state(
         username=username,
         is_admin=is_admin,
         use_web=use_web,
+        fast_mode=fast_mode,
         precheck_count=0,
+        effective_question=question,
+        domain_context="",
         brief="",
         units=[],
         findings=[],

@@ -30,7 +30,7 @@ import json
 import logging
 from collections.abc import Iterator
 
-from app.services import rag_graph, web_search
+from app.services import agent_common, rag_graph, web_search
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +42,20 @@ def answer_question(
     username: str = "",
     is_admin: bool = False,
     use_web: bool = False,
+    fast_mode: bool = False,
 ) -> dict:
     """非流式问答。直接跑完图再取最终状态。"""
     graph = rag_graph.build_graph()
     final = graph.invoke(
-        rag_graph.initial_state(question, session_id, category, username, is_admin, use_web=use_web),
+        rag_graph.initial_state(
+            question,
+            session_id,
+            category,
+            username,
+            is_admin,
+            use_web=use_web,
+            fast_mode=fast_mode,
+        ),
         config={"recursion_limit": 50},
     )
 
@@ -70,6 +79,7 @@ def answer_question_stream(
     username: str = "",
     is_admin: bool = False,
     use_web: bool = False,
+    fast_mode: bool = False,
 ) -> Iterator[dict]:
     """逐事件产出，供 SSE 使用。
 
@@ -87,7 +97,13 @@ def answer_question_stream(
     """
     graph = rag_graph.build_graph()
     state = rag_graph.initial_state(
-        question, session_id, category, username, is_admin, use_web=use_web
+        question,
+        session_id,
+        category,
+        username,
+        is_admin,
+        use_web=use_web,
+        fast_mode=fast_mode,
     )
 
     final_state: dict = {}
@@ -141,11 +157,7 @@ def answer_question_stream(
                 # 这里是第二层保险——一旦漏掉，前端会看到 JSON 混在正文里。
                 if meta.get("langgraph_node") != "generate":
                     continue
-                content = getattr(chunk, "content", "")
-                if isinstance(content, list):
-                    content = "".join(
-                        p.get("text", "") if isinstance(p, dict) else str(p) for p in content
-                    )
+                content = agent_common.extract_chunk_text(chunk)
                 # 跳过空片段：流里会夹带大量 content="" 的 chunk，
                 # 不过滤的话一次回答能产生上千个无用 SSE 帧。
                 if not content:

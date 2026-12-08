@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { systemApi } from '@/api'
@@ -7,6 +7,7 @@ import type { HealthResult } from '@/api/types'
 import ThemeToggle from './ThemeToggle.vue'
 import WallpaperPicker from './WallpaperPicker.vue'
 import WallpaperBackdrop from './WallpaperBackdrop.vue'
+import CommandPalette from './CommandPalette.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -14,6 +15,14 @@ const router = useRouter()
 
 const health = ref<HealthResult | null>(null)
 const healthDismissed = ref(false)
+const paletteOpen = ref(false)
+
+function onGlobalShortcut(event: KeyboardEvent): void {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    paletteOpen.value = !paletteOpen.value
+  }
+}
 
 /**
  * 降级提示的文案。
@@ -51,11 +60,16 @@ function isActive(item: { to: string; prefix: boolean }): boolean {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', onGlobalShortcut)
   try {
     health.value = await systemApi.health()
   } catch {
     // 健康检查失败不该阻塞界面——它本身就是"用来提示问题"的
   }
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalShortcut)
 })
 
 async function logout(): Promise<void> {
@@ -86,44 +100,72 @@ async function logout(): Promise<void> {
         class="glass-chrome sticky top-0 z-20 border-b"
         style="border-color: var(--hairline); height: var(--shell-header-h)"
       >
-      <div class="flex h-full items-center gap-4 px-3 sm:px-4">
-        <div class="flex shrink-0 items-center gap-2">
+      <div class="mx-auto flex h-full max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
+        <!-- 左侧品牌：克制极简 -->
+        <RouterLink to="/strategy" class="flex shrink-0 items-center gap-2.5">
           <div
-            class="bg-primary text-primary-content flex h-7 w-7 items-center justify-center rounded-lg text-sm font-bold"
+            class="brand-badge flex h-7 w-7 items-center justify-center rounded-lg text-xs font-bold tracking-tight"
           >
             洛
           </div>
-          <span class="hidden font-semibold sm:inline">洛克王国攻略</span>
-        </div>
+          <span class="hidden text-[15px] font-semibold tracking-tight sm:inline">
+            洛克王国
+            <span class="font-normal ink-subtle">· 世界</span>
+          </span>
+        </RouterLink>
 
-        <!-- 导航：选中态用**下划线指示条**，而不是 btn-active 的填充块。
-             极简风里"当前在哪一页"靠一条细线表达即可，填充块太重。 -->
-        <nav class="flex h-full items-stretch gap-1">
+        <!-- 居中分段胶囊导航（Apple / Notion 极简风） -->
+        <nav
+          class="bg-base-content/[0.05] inline-flex items-center gap-0.5 rounded-full p-1"
+          aria-label="主导航"
+        >
           <RouterLink
             v-for="item in navItems"
             :key="item.to"
             :to="item.to"
-            class="relative flex items-center px-2.5 text-sm transition-colors sm:px-3"
+            class="rounded-full px-3.5 py-1 text-xs transition-all sm:px-4 sm:text-[13px]"
             :class="
               isActive(item)
-                ? 'text-base-content font-medium'
-                : 'text-base-content/70 hover:text-base-content'
+                ? 'bg-base-100 text-base-content font-semibold shadow-xs'
+                : 'ink-subtle hover:text-base-content'
             "
           >
             {{ item.label }}
-            <span
-              v-if="isActive(item)"
-              class="bg-primary absolute inset-x-2 bottom-0 h-0.5 rounded-full sm:inset-x-3"
-            />
           </RouterLink>
         </nav>
 
-        <div class="ml-auto flex items-center gap-2">
+        <!-- 右侧工具：极简图标化 + Ctrl+K 快捷搜索入口 -->
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            class="bg-base-content/[0.05] hover:bg-base-content/[0.09] hidden items-center gap-2 rounded-full px-3 py-1 text-xs transition-colors lg:inline-flex"
+            title="全局搜索精灵与快捷操作（Ctrl+K）"
+            @click="paletteOpen = true"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              class="h-3.5 w-3.5 ink-subtle"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
+            </svg>
+            <span class="ink-muted">搜精灵</span>
+            <kbd class="tint-neutral rounded px-1 py-px text-[10px]">Ctrl K</kbd>
+          </button>
           <WallpaperPicker />
           <ThemeToggle />
           <div class="dropdown dropdown-end">
-            <button type="button" tabindex="0" class="btn btn-ghost btn-sm gap-2">
-              <span class="hidden sm:inline">{{ auth.displayName }}</span>
+            <button type="button" tabindex="0" class="btn btn-ghost btn-sm gap-2 rounded-full pl-1.5 pr-2.5">
+              <span
+                class="tint-primary text-primary flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-semibold"
+              >
+                {{ (auth.displayName || 'U').slice(0, 1).toUpperCase() }}
+              </span>
+              <span class="hidden text-xs font-medium md:inline">{{ auth.displayName }}</span>
               <span
                 v-if="auth.isAdmin"
                 class="tint-primary text-primary rounded px-1 text-[10px] font-medium"
@@ -132,11 +174,9 @@ async function logout(): Promise<void> {
                 root
               </span>
             </button>
-            <!-- 菜单浮在正文之上，用 glass-panel：它背后是变化的文字，
-                 只叠半透明色会"字透字"，两边都读不清。 -->
             <ul
               tabindex="0"
-              class="dropdown-content menu glass-panel rounded-box z-30 mt-1 w-48 p-2 shadow-lg"
+              class="dropdown-content menu glass-panel rounded-box z-30 mt-2 w-48 p-2 shadow-lg"
             >
               <li class="menu-title text-xs">{{ auth.user?.username }}</li>
               <li><button type="button" @click="logout">退出登录</button></li>
@@ -161,5 +201,7 @@ async function logout(): Promise<void> {
         <slot />
       </main>
     </div>
+
+    <CommandPalette :open="paletteOpen" @close="paletteOpen = false" />
   </div>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { Lineup } from '@/api/roco-types'
 import { attributeStyle } from './visual'
 import PetAvatar from './PetAvatar.vue'
@@ -14,6 +14,20 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'open', lineup: Lineup): void }>()
+const copiedCode = ref(false)
+
+async function copyImportCode(): Promise<void> {
+  if (!props.lineup.import_code) return
+  try {
+    await navigator.clipboard.writeText(props.lineup.import_code)
+    copiedCode.value = true
+    window.setTimeout(() => {
+      copiedCode.value = false
+    }, 1800)
+  } catch {
+    // 静默忽略
+  }
+}
 
 /** 成员头像：优先用后端返回的 member_images（含图片与属性），
  *  没有就退化到纯名字（老数据或接口未升级时）。 */
@@ -42,35 +56,44 @@ const highlightStyle = computed(() => {
   const base = attributeStyle(attr)
   return {
     ...base,
-    borderColor: 'color-mix(in oklch, var(--attr) 55%, transparent)',
+    borderColor: 'color-mix(in oklab, var(--attr) 55%, transparent)',
   }
 })
 </script>
 
 <template>
   <article
-    class="surface surface-interactive rise-in group cursor-pointer p-3"
+    class="surface surface-interactive rise-in group relative cursor-pointer overflow-hidden p-3.5"
     :style="index !== undefined ? { ...highlightStyle, '--i': String(index) } : highlightStyle"
     @click="emit('open', lineup)"
   >
+    <!-- 高亮精灵时在卡片顶部加一条极细的属性色光带，辨识度更强 -->
+    <div
+      v-if="highlightStyle"
+      class="absolute inset-x-0 top-0 h-0.5"
+      style="background: linear-gradient(90deg, var(--attr), transparent 80%)"
+    />
+
     <!-- 标题行 -->
     <div class="flex items-start justify-between gap-2">
       <div class="min-w-0">
-        <h4 class="truncate font-medium">{{ lineup.title }}</h4>
-        <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] ink-subtle">
+        <h4 class="truncate text-[15px] font-semibold tracking-tight group-hover:text-primary transition-colors">
+          {{ lineup.title }}
+        </h4>
+        <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] ink-subtle">
           <span
-            class="rounded px-1 text-[10px] font-medium"
+            class="rounded px-1.5 py-px text-[10px] font-semibold"
             :class="lineup.lineup_type === 'pvp' ? 'tint-primary text-primary' : 'tint-neutral'"
           >
             {{ lineup.lineup_type.toUpperCase() }}
           </span>
           <span v-if="lineup.author">{{ lineup.author }}</span>
-          <span v-if="lineup.submitted_at">{{ lineup.submitted_at }}</span>
+          <span v-if="lineup.submitted_at">· {{ lineup.submitted_at }}</span>
         </div>
       </div>
       <span
         v-if="lineup.blood_magic"
-        class="shrink-0 rounded border border-current/20 px-1.5 py-0.5 text-[10px] ink-muted"
+        class="tint-neutral shrink-0 rounded-md px-2 py-0.5 text-[10px] font-medium"
       >
         {{ lineup.blood_magic }}
       </span>
@@ -126,16 +149,40 @@ const highlightStyle = computed(() => {
       </div>
     </div>
 
-    <!-- 属性弱点（仅详情接口带） -->
-    <div v-if="weakTo.length" class="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
-      <span class="ink-subtle">弱点</span>
-      <span
-        v-for="item in weakTo"
-        :key="item.type"
-        class="tint-error ink-error rounded px-1 py-px"
-      >
-        {{ item.type }}×{{ item.count }}
+    <!-- 属性弱点（仅详情接口带） + 底部查看引导 -->
+    <div
+      class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-[11px]"
+      style="border-color: var(--hairline)"
+    >
+      <div v-if="weakTo.length" class="flex flex-wrap items-center gap-1 text-[10px]">
+        <span class="ink-subtle">弱点</span>
+        <span
+          v-for="item in weakTo"
+          :key="item.type"
+          class="tint-error ink-error rounded px-1 py-px"
+        >
+          {{ item.type }}×{{ item.count }}
+        </span>
+      </div>
+      <span v-else class="text-[10px] ink-subtle">
+        {{ members.length }} 只精灵 · 含性格 / 血脉 / 技能配置
       </span>
+      <div class="ml-auto flex items-center gap-2">
+        <button
+          v-if="lineup.import_code"
+          type="button"
+          class="btn btn-ghost btn-xs rounded-full px-2 text-[11px]"
+          :class="copiedCode ? 'ink-success' : 'ink-muted'"
+          @click.stop="copyImportCode"
+        >
+          {{ copiedCode ? '已复制阵容码' : '复制阵容码' }}
+        </button>
+        <span
+          class="text-[11px] font-medium ink-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-primary"
+        >
+          查看详情 →
+        </span>
+      </div>
     </div>
   </article>
 </template>

@@ -128,6 +128,7 @@ def seed_pets() -> int:
                 or normalized_images.get(normalize_pet_name(name))
                 or ""
             )
+            stats = item.get("stats") or {}
             session.add(
                 PetRecord(
                     id=f"pet-{item.get('no', 0)}-{index}",
@@ -137,7 +138,9 @@ def seed_pets() -> int:
                     form=form or (item.get("form") or ""),
                     attributes=item.get("attributes") or [],
                     attributes_text=_attr_text(item.get("attributes")),
-                    stats=item.get("stats") or {},
+                    stats=stats,
+                    stats_total=int(stats.get("total") or 0),
+                    stats_spd=int(stats.get("spd") or 0),
                     ability=item.get("ability") or {},
                     evolution_chain=item.get("evolution_chain"),
                     has_shiny=bool(item.get("has_shiny")),

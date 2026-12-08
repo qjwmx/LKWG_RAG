@@ -84,6 +84,9 @@ class ChatRequest(BaseModel):
     # 联网检索开关。**默认关**：Tavily 按次计费，且联网内容是外部不可信数据。
     # 用户在界面上显式打开（高亮 = 会联网，不亮 = 不联网）。
     use_web: bool = Field(False, description="本轮是否允许联网检索")
+    # 快速问答开关。false（默认）走五 Agent 深度检索与复核；true 走单次混合检索直出正文，
+    # 仅消耗 1 次模型调用，显著降低首字延迟与 Token 成本。
+    fast_mode: bool = Field(False, description="true 时走快速问答（跳过 Planner/Reviewer）")
     # 刻意没有 username：提问者由后端从 JWT 解出。它决定检索范围与 qa_logs 归属。
 
 

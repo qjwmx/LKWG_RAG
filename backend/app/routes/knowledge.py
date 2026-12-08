@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
 
 from app.config import DOCUMENT_CATEGORIES, SUPPORTED_FILE_TYPES, settings
 from app.schemas import (
@@ -90,10 +90,12 @@ def _visible(record: dict, username: str) -> bool:
 
 @router.post("/upload_docs", summary="上传文档（支持多文件）")
 def upload_docs(
+    background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(..., description="支持多文件"),
     category: str = Form(...),
     version: str = Form(""),
     title: str = Form("", description="自定义标题，仅单文件上传时生效"),
+    async_mode: bool = Form(False, description="true 时后台异步切分与向量化，立即返回 processing"),
     user: CurrentUser = Depends(get_current_user),
 ) -> BaseResponse:
     """多文件上传。
@@ -141,16 +143,40 @@ def upload_docs(
             continue
 
         try:
-            result = document_service.ingest_bytes(
-                file_name=file_name,
-                file_bytes=payload,
-                category=category,
-                title=effective_title or Path(file_name).stem,
-                version=version.strip(),
-                source_label="manual_upload",
-                owner=owner,
-                scope=scope,
-            )
+            if async_mode:
+                prepared = document_service.prepare_ingest(
+                    file_name=file_name,
+                    file_bytes=payload,
+                    category=category,
+                    title=effective_title or Path(file_name).stem,
+                    version=version.strip(),
+                    source_label="manual_upload",
+                    owner=owner,
+                    scope=scope,
+                )
+                if prepared["status"] == "processing" and prepared.get("document"):
+                    background_tasks.add_task(
+                        document_service.complete_ingest,
+                        prepared["document"]["id"],
+                        file_name,
+                        prepared["text"],
+                    )
+                result = {
+                    "status": prepared["status"],
+                    "message": prepared["message"],
+                    "document": prepared.get("document"),
+                }
+            else:
+                result = document_service.ingest_bytes(
+                    file_name=file_name,
+                    file_bytes=payload,
+                    category=category,
+                    title=effective_title or Path(file_name).stem,
+                    version=version.strip(),
+                    source_label="manual_upload",
+                    owner=owner,
+                    scope=scope,
+                )
         except Exception as exc:  # noqa: BLE001 - 单文件失败不该中断整批
             logger.exception("上传失败（%s）", file_name)
             failed_files[file_name] = f"{type(exc).__name__}: {exc}"

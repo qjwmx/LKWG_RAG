@@ -797,3 +797,215 @@ def test_health_reports_degraded_for_hash_embeddings(client, admin_headers):
     assert data["embedding"]["provider"] == "hash"
     assert data["status"] == "degraded"
     assert "没有语义意义" in data["embedding"]["detail"]
+
+
+# --------------------------------------------------------------------------- 快速问答与混合检索
+
+
+def test_fast_mode_skips_planner_and_reviewer(client, admin_headers, monkeypatch):
+    """fast_mode=True 走快速路径：跳过 Planner / Researcher 摘要 / Reviewer，仅调用 1 次 Writer。"""
+    for i in range(4):
+        upload(
+            client,
+            admin_headers,
+            f"机制_{i}.md",
+            f"洛克王国世界第 {i} 条机制说明：火系克制草系与冰系，水系克制火系。".encode("utf-8").decode("utf-8"),
+        )
+
+    fake = patch_model(monkeypatch)
+    response = client.post(
+        "/api/v1/chat/chat",
+        json={
+            "question": "火系克制哪些属性？",
+            "session_id": "s-fast",
+            "category": "全部",
+            "stream": False,
+            "fast_mode": True,
+        },
+        headers=admin_headers,
+    )
+    body = response.json()
+    assert body["code"] == 200
+    assert body["data"]["answer"]
+    assert body["data"]["source_docs"]
+    assert fake.script.plan_calls == 0, "fast_mode 不应调用 Planner"
+    assert fake.script.research_calls == 0, "fast_mode 不应调用 Researcher 摘要模型"
+    assert fake.script.reviews == 0, "fast_mode 不应调用 Reviewer"
+    assert fake.calls == 1, "fast_mode 整轮应只调用 1 次 Writer"
+
+
+def test_hybrid_search_boosts_exact_proper_noun(client, admin_headers):
+    """BM25 + 向量 RRF 混合检索应能精准把包含专有名词的切片排到首位。"""
+    from app.services import vector_store
+
+    upload(client, admin_headers, "通用攻略.md", "这是一篇关于水系与草系基础克制的通用入门攻略。" * 5)
+    upload(client, admin_headers, "骨龙专篇.md", "寂灭骨龙在 S4 赛季携带星陨与龙息技能时的先手压制思路。")
+
+    hits = vector_store.search("寂灭骨龙 S4 星陨", category="全部", requester="admin", include_all=True, top_k=2)
+    assert len(hits) == 2
+    assert hits[0]["title"] == "骨龙专篇"
+
+
+def test_reranker_reorders_and_fails_open(client, admin_headers, monkeypatch):
+    """配置 Reranker 时按精排结果重排；端点异常时静默降级为混合检索顺序。"""
+    from app.config import settings
+    from app.services import vector_store
+
+    upload(client, admin_headers, "文档A.md", "火系精灵速攻阵容搭配指南。")
+    upload(client, admin_headers, "文档B.md", "火系精灵防御反击阵容搭配指南。")
+
+    monkeypatch.setattr(settings, "rerank_api_url", "http://127.0.0.1:9999/v1/rerank")
+    monkeypatch.setattr(settings, "rerank_model", "fake-rerank")
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            # 故意把候选列表中的第 2 条排到第 1 位
+            return {"results": [{"index": 1, "relevance_score": 0.99}, {"index": 0, "relevance_score": 0.1}]}
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            return FakeResp()
+
+    monkeypatch.setattr(vector_store.httpx, "Client", FakeClient)
+    hits_reranked = vector_store.search("火系精灵阵容", category="全部", requester="admin", include_all=True, top_k=2)
+    assert len(hits_reranked) == 2
+    assert hits_reranked[0]["score"] == 0.99
+
+    # 模拟精排服务故障 -> fail-open 降级，不抛错且仍返回结果
+    class BrokenClient(FakeClient):
+        def post(self, *_args, **_kwargs):
+            raise RuntimeError("rerank service down")
+
+    monkeypatch.setattr(vector_store.httpx, "Client", BrokenClient)
+    hits_fallback = vector_store.search("火系精灵阵容回退测试", category="全部", requester="admin", include_all=True, top_k=2)
+    assert len(hits_fallback) == 2
+
+
+# --------------------------------------------------------------------------- RAG 进阶 4 项（#1-#4）
+
+
+def test_contextual_chunking_preserves_header_breadcrumbs():
+    """#2 标题上下文切分：靠后的长切片应自动带上文档标题与 Markdown 章节路径。"""
+    from app.services.chunker import split_text
+
+    doc = (
+        "# 洛克王国机制\n\n"
+        "## 寂灭骨龙配置\n\n"
+        + ("固执性格优先拉满物攻与速度，血脉根据对局环境选择。" * 20)
+        + "\n\n## 瞌睡王配置\n\n冰系血脉带先发制人。"
+    )
+    chunks = split_text(doc, chunk_size=180, chunk_overlap=20, doc_title="S4配招指南")
+    assert len(chunks) >= 3
+    # 即便是同一章节切出的靠后片段，也必须带上下文路径
+    assert all("[文档：S4配招指南 | 章节：洛克王国机制 > " in c for c in chunks)
+    assert any("寂灭骨龙配置" in c for c in chunks)
+    assert any("瞌睡王配置" in c for c in chunks)
+
+
+def test_neighbor_window_expansion_stitches_adjacent_chunks(client, admin_headers):
+    """#3 邻域窗口扩展：命中中间切片时应把前后相邻切片一并拼入 expanded_content。"""
+    from app.services import documents, vector_store
+
+    long_doc = (
+        "# 第一章\n\n" + ("前文背景铺垫。" * 45)
+        + "\n\n# 第二章\n\n关键机制：星陨破防倍率精确为两倍。"
+        + "\n\n# 第三章\n\n" + ("后文收尾注意事项。" * 45)
+    )
+    res = documents.ingest_bytes(
+        file_name="长攻略.md",
+        file_bytes=long_doc.encode("utf-8"),
+        category="阵容攻略",
+        owner="admin",
+        scope="public",
+    )
+    assert res["status"] == "success"
+    doc_id = res["document"]["id"]
+    all_chunks = vector_store.get_chunks(doc_id)
+    assert len(all_chunks) >= 3
+
+    mid_hit = {
+        "document_id": doc_id,
+        "chunk_index": 1,
+        "content": all_chunks[1]["content"],
+        "score": 0.9,
+        "title": "长攻略",
+        "category": "阵容攻略",
+        "version": "v1.0",
+    }
+    expanded = vector_store.expand_hits_with_neighbors([mid_hit], window=1, max_chars=2000)
+    assert len(expanded) == 1
+    assert "前文背景铺垫" in expanded[0]["expanded_content"]
+    assert "星陨破防倍率" in expanded[0]["expanded_content"]
+    assert "后文收尾注意事项" in expanded[0]["expanded_content"]
+
+
+def test_multiturn_contextualize_rewrites_anaphora(monkeypatch):
+    """#1 多轮指代改写：有历史且含指代词时改写为独立检索词；首轮或独立问句零调用。"""
+    from langchain_core.messages import AIMessage
+
+    from app.services import rag_graph
+
+    calls = {"n": 0}
+
+    class RewriteModel:
+        def invoke(self, _messages, **_kwargs):
+            calls["n"] += 1
+            return AIMessage(content="寂灭骨龙怕什么属性？")
+
+    monkeypatch.setattr(rag_graph, "get_chat_model", lambda tags=None, temperature=None: RewriteModel())
+
+    # 首轮（无历史）-> 跳过改写，0 次调用
+    assert rag_graph._contextualize_query("它怕什么属性？", []) == "它怕什么属性？"
+    assert calls["n"] == 0
+
+    # 有历史但问句独立完整 -> 跳过改写，0 次调用
+    logs = [{"question": "寂灭骨龙怎么配队？", "answer": "寂灭骨龙常见配合火系与冰系。"}]
+    assert rag_graph._contextualize_query("水系克制火系吗？", logs) == "水系克制火系吗？"
+    assert calls["n"] == 0
+
+    # 有历史且含指代词「它」-> 触发改写
+    assert rag_graph._contextualize_query("那它怕什么属性？", logs) == "寂灭骨龙怕什么属性？"
+    assert calls["n"] == 1
+
+
+def test_chat_fuses_structured_domain_sql_without_uploaded_docs(
+    client, admin_headers, seeded_domain, monkeypatch
+):
+    """#4 对话融合领域 SQL：即使未上传文档，问精灵数值/属性克制也能命中结构化事实并作答。"""
+    captured_payloads: list[str] = []
+
+    class CapturingModel(FakeModel):
+        def invoke(self, messages, **_kwargs):
+            captured_payloads.append(str(messages[-1].content))
+            return super().invoke(messages, **_kwargs)
+
+    fake = patch_model(monkeypatch, CapturingModel(text="### 最终回答\n寂灭骨龙数据已查到。"))
+    response = client.post(
+        "/api/v1/chat/chat",
+        json={
+            "question": "寂灭骨龙速度多少？火系克制哪些属性？",
+            "session_id": "s-domain-fusion",
+            "category": "全部",
+            "stream": False,
+            "fast_mode": True,
+        },
+        headers=admin_headers,
+    )
+    body = response.json()
+    assert body["code"] == 200
+    assert fake.calls == 1
+    assert captured_payloads
+    assert "精灵图鉴：寂灭骨龙" in captured_payloads[0]
+    assert "属性克制：火系" in captured_payloads[0]

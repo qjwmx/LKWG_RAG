@@ -19,6 +19,7 @@ export const knowledgeApi = {
     }
     form.append('category', category)
     form.append('version', version)
+    form.append('async_mode', 'true')
     // 单文件时才传 title，后端多文件会忽略它
     if (files.length === 1) {
       form.append('title', files[0].name.replace(/\.[^.]+$/, ''))

@@ -129,7 +129,7 @@ const dependencies = computed(() => {
         >
           <span>
             当前处于降级状态：部分依赖不可用或使用了 hash 伪嵌入。
-            伪嵌入下检索结果<b>没有语义意义</b>，请把 EMBEDDING_PROVIDER 改为 ollama 或 openai。
+            伪嵌入下检索结果<b>没有语义意义</b>，请把 EMBEDDING_PROVIDER 改为 openai 并配置嵌入服务。
           </span>
         </div>
       </div>

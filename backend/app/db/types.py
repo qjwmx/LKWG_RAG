@@ -31,4 +31,6 @@ class VectorBlob(TypeDecorator):
     def process_result_value(self, value, dialect):
         if value is None:
             return None
-        return np.frombuffer(value, dtype=np.float32)
+        # psycopg3 对 PostgreSQL BYTEA 可能返回 memoryview，统一转 bytes 并 copy 成可写数组
+        buf = bytes(value) if not isinstance(value, (bytes, bytearray)) else value
+        return np.frombuffer(buf, dtype=np.float32).copy()

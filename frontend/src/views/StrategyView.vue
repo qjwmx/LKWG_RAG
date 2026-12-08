@@ -12,6 +12,7 @@ import LineupCard from '@/components/roco/LineupCard.vue'
 import LineupDetail from '@/components/roco/LineupDetail.vue'
 import MarkdownBody from '@/components/chat/MarkdownBody.vue'
 import WebToggle from '@/components/chat/WebToggle.vue'
+import { attributeStyle, statBarClass, statTier } from '@/components/roco/visual'
 import AttributeChip from '@/components/roco/AttributeChip.vue'
 
 const roco = useRocoStore()
@@ -86,6 +87,41 @@ function fillQuestion(): void {
 }
 
 const researcherUnits = computed(() => agents.value.Researcher.units)
+
+const heroStats = [
+  { key: 'hp', label: 'HP' },
+  { key: 'atk', label: '物攻' },
+  { key: 'sp_atk', label: '魔攻' },
+  { key: 'def', label: '物防' },
+  { key: 'sp_def', label: '魔防' },
+  { key: 'spd', label: '速度' },
+]
+
+function statRatio(value: number | undefined): number {
+  return Math.max(0.03, Math.min(1, Number(value || 0) / 160))
+}
+
+function quickResearchSelected(): void {
+  fillQuestion()
+  mode.value = 'research'
+}
+
+function clearPetSelection(): void {
+  selectedPet.value = null
+  teammates.value = []
+  void roco.loadLineups()
+}
+
+async function analyzeLineup(lineup: Lineup): Promise<void> {
+  const memberNames =
+    lineup.members?.map((m) => m.pet_name).filter(Boolean) || lineup.member_names || []
+  const magic = lineup.blood_magic ? `（血脉魔法：${lineup.blood_magic}）` : ''
+  const roster = memberNames.length ? `成员：${memberNames.join('、')}` : ''
+  activeLineup.value = null
+  mode.value = 'research'
+  question.value = `请分析阵容「${lineup.title}」${magic}（${roster}）的战术核心、主要属性弱点、被哪些常见阵容克制，并给出可替换的替补精灵建议。`
+  await startResearch()
+}
 </script>
 
 <template>
@@ -196,41 +232,120 @@ const researcherUnits = computed(() => agents.value.Researcher.units)
         </div>
 
         <!-- ==================== 阵容查询 ==================== -->
-        <div v-if="mode === 'lineups'" class="scrollbar-slim min-h-0 flex-1 overflow-y-auto p-3">
-          <!-- 数据来源声明：必须保留（防止把玩家投稿当成强度排名）。
-               改用细边框提示条，而不是 alert 的大色块。
-
-               ★ 必须带 `surface`（提供底色），不能只画边框。
-               原先只有 `border` 没有背景，文字直接压在壁纸上——
-               探针实测 business + 靛蓝 85% 下只有 **3.84:1**（需 4.5）。
-               这是"看起来有边框像个卡片、实际没有底色"的典型陷阱：
-               边框给人"这是个容器"的错觉，但对比度只看文字底下是什么。 -->
+        <div v-if="mode === 'lineups'" class="scrollbar-slim min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+          <div class="mx-auto max-w-6xl space-y-4">
+          <!-- 数据来源声明：必须保留（防止把玩家投稿当成强度排名） -->
           <div
             v-if="domainNotice"
-            class="surface ink-muted mb-3 px-3 py-1.5 text-[11px]"
+            class="surface ink-muted px-3.5 py-2 text-[11px]"
           >
             {{ domainNotice }}
           </div>
 
-          <!-- 队友统计：推荐阵容的数据依据 -->
-          <div v-if="selectedPet && teammates.length" class="mb-4">
-            <h3 class="mb-2 flex flex-wrap items-baseline gap-2 text-sm font-semibold">
-              <span>{{ selectedPet.name }} 的常见队友</span>
-              <span class="text-[11px] font-normal ink-muted">
+          <!-- ★ Apple / Notion 风格精灵主视觉 Hero 卡（选中精灵时置顶展开，释放左栏空间） -->
+          <section
+            v-if="selectedPet"
+            class="surface-elevated rise-in relative overflow-hidden p-5"
+            :style="selectedPet.attributes[0] ? attributeStyle(selectedPet.attributes[0]) : undefined"
+          >
+            <div
+              v-if="selectedPet.attributes[0]"
+              class="pointer-events-none absolute -top-12 -left-12 h-40 w-40 rounded-full opacity-20 blur-3xl"
+              style="background: var(--attr)"
+            />
+            <div class="relative grid gap-5 lg:grid-cols-[1.2fr_1fr] lg:items-center">
+              <div class="flex items-start gap-4">
+                <PetAvatar
+                  :name="selectedPet.name"
+                  :src="selectedPet.image_url"
+                  :attribute="selectedPet.attributes[0]"
+                  size="lg"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="text-xl font-semibold tracking-tight">{{ selectedPet.name }}</h2>
+                    <span class="tint-neutral rounded-full px-2 py-0.5 text-[11px] tabular-nums">
+                      #{{ selectedPet.no }}
+                    </span>
+                    <AttributeChip
+                      v-for="attr in selectedPet.attributes"
+                      :key="attr"
+                      :type="attr"
+                    />
+                  </div>
+                  <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs ink-muted">
+                    <span>
+                      种族值总和
+                      <b class="text-sm font-semibold text-base-content tabular-nums">
+                        {{ selectedPet.stats?.total ?? '-' }}
+                      </b>
+                      <span :class="statTier(Number(selectedPet.stats?.total || 0)).cls">
+                        · {{ statTier(Number(selectedPet.stats?.total || 0)).label }}
+                      </span>
+                    </span>
+                    <span v-if="selectedPet.ability?.name">
+                      特性：<b class="font-medium text-base-content">{{ selectedPet.ability.name }}</b>
+                    </span>
+                  </div>
+                  <div class="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-xs rounded-full px-3"
+                      @click="quickResearchSelected"
+                    >
+                      AI 深度研究这只精灵 →
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-xs rounded-full"
+                      @click="clearPetSelection"
+                    >
+                      查看全部阵容
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 右侧六维条形图 -->
+              <div class="grid grid-cols-2 gap-x-4 gap-y-2">
+                <div v-for="stat in heroStats" :key="stat.key" class="flex items-center gap-2">
+                  <span class="w-7 shrink-0 text-[11px] ink-muted">{{ stat.label }}</span>
+                  <div class="bg-base-content/10 h-1.5 flex-1 overflow-hidden rounded-full">
+                    <div
+                      class="h-full rounded-full transition-all duration-500"
+                      :class="statBarClass(Number(selectedPet.stats?.[stat.key] || 0))"
+                      :style="{ width: `${statRatio(selectedPet.stats?.[stat.key]) * 100}%` }"
+                    />
+                  </div>
+                  <span class="w-7 shrink-0 text-right text-[11px] font-medium tabular-nums">
+                    {{ selectedPet.stats?.[stat.key] ?? '-' }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 队友统计：收进 .surface 卡片，既有层次感又保证壁纸上的文字对比度 -->
+          <div v-if="selectedPet && teammates.length" class="surface rise-in mb-4 p-3">
+            <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+              <h3 class="text-sm font-semibold tracking-tight">
+                {{ selectedPet.name }} 的常见协同队友
+              </h3>
+              <span class="text-[11px] ink-muted">
                 统计自 {{ teammates[0].total_lineups }} 套含它的投稿阵容
               </span>
-            </h3>
+            </div>
             <div class="flex flex-wrap gap-1.5">
               <button
                 v-for="mate in teammates"
                 :key="mate.pet_name"
                 type="button"
-                class="border-base-content/15 hover:border-base-content/30 hover:bg-base-content/5 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+                class="surface surface-interactive flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px]"
                 :title="`同队 ${mate.together_count}/${mate.total_lineups} 套`"
                 @click="roco.selectPet(mate.pet_name).then(() => roco.loadLineupsByPet(mate.pet_name))"
               >
-                {{ mate.pet_name }}
-                <span class="tint-primary text-primary rounded px-1 tabular-nums">
+                <span class="font-medium">{{ mate.pet_name }}</span>
+                <span class="tint-primary text-primary rounded-full px-1.5 py-px text-[10px] font-semibold tabular-nums">
                   {{ mate.together_count }}
                 </span>
               </button>
@@ -271,6 +386,7 @@ const researcherUnits = computed(() => agents.value.Researcher.units)
               />
             </div>
           </template>
+          </div>
         </div>
 
         <!-- ==================== 攻略研究 ==================== -->
@@ -481,6 +597,7 @@ const researcherUnits = computed(() => agents.value.Researcher.units)
       :lineup="activeLineup"
       :highlight="selectedPet?.name"
       @close="activeLineup = null"
+      @analyze="analyzeLineup"
     />
   </AppShell>
 </template>

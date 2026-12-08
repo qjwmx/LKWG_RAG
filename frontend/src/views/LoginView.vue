@@ -56,24 +56,24 @@ function fillAdmin(): void {
         <ThemeToggle />
       </div>
 
-      <div class="flex flex-1 items-center justify-center p-6 sm:p-10">
-        <div class="w-full max-w-sm">
+      <div class="flex flex-1 items-center justify-center p-5 sm:p-10">
+        <div class="surface-elevated rise-in w-full max-w-sm p-7 sm:p-8">
           <!-- 品牌 -->
-          <div class="mb-8 flex items-center gap-3">
+          <div class="mb-7 flex items-center gap-3">
             <div
-              class="bg-primary text-primary-content flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-xl font-bold shadow-lg"
+              class="brand-badge flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-xl font-bold"
             >
               洛
             </div>
             <div class="min-w-0">
-              <h1 class="truncate text-lg font-bold">洛克王国：世界</h1>
-              <p class="text-xs ink-muted">PvP 阵容攻略 Agent</p>
+              <h1 class="truncate text-lg font-semibold tracking-tight">洛克王国：世界</h1>
+              <p class="text-xs ink-muted">PvP 阵容攻略与机制知识库</p>
             </div>
           </div>
 
-          <h2 class="text-xl font-semibold">登录</h2>
+          <h2 class="text-xl font-semibold tracking-tight">欢迎回来</h2>
           <p class="mt-1 mb-6 text-xs ink-muted">
-            登录后可查询阵容、运行五 Agent 攻略研究
+            登录后可查询阵容、运行五 Agent 攻略研究与混合检索问答
           </p>
 
           <form class="space-y-4" @submit.prevent="submit">

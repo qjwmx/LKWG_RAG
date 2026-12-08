@@ -8,7 +8,10 @@ import SkillIcon from './SkillIcon.vue'
 import AttributeChip from './AttributeChip.vue'
 
 const props = defineProps<{ lineup: Lineup; highlight?: string }>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'analyze', lineup: Lineup): void
+}>()
 
 const detail = ref<Lineup | null>(null)
 const loading = ref(true)
@@ -87,11 +90,21 @@ async function copyImportCode(): Promise<void> {
             </span>
           </div>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm btn-square" @click="emit('close')">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-4 w-4">
-            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-          </svg>
-        </button>
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            v-if="detail"
+            type="button"
+            class="btn btn-primary btn-xs rounded-full px-3"
+            @click="emit('analyze', detail)"
+          >
+            AI 分析弱点与替补 →
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm btn-square" @click="emit('close')">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="h-4 w-4">
+              <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+            </svg>
+          </button>
+        </div>
       </header>
 
       <div class="scrollbar-slim min-h-0 flex-1 overflow-y-auto p-4">

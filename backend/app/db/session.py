@@ -138,6 +138,11 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         # JSON 列在 SQLite 上存 TEXT，所以默认值用 '[]' 而不是 '{}'。
         "web_sources": "JSON NOT NULL DEFAULT '[]'",
     },
+    "pets": {
+        # 种族值总和与速度冗余列：替代 SQLite 专属 json_extract，兼容 PostgreSQL 并可建索引。
+        "stats_total": "INTEGER NOT NULL DEFAULT 0",
+        "stats_spd": "INTEGER NOT NULL DEFAULT 0",
+    },
 }
 
 
@@ -164,6 +169,23 @@ def _ensure_columns() -> None:
             for name, ddl in missing.items():
                 connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         logger.info("补齐列：%s -> %s", table, ", ".join(sorted(missing)))
+        if table == "pets" and ("stats_total" in missing or "stats_spd" in missing):
+            _backfill_pet_stats()
+
+
+def _backfill_pet_stats() -> None:
+    """老库补列后，从 pets.stats JSON 回填 stats_total / stats_spd（跨方言通用）。"""
+    from sqlalchemy import select
+
+    from app.db.domain_models import PetRecord
+
+    with transaction() as session:
+        pets = session.execute(select(PetRecord)).scalars().all()
+        for pet in pets:
+            stats = pet.stats or {}
+            pet.stats_total = int(stats.get("total") or 0)
+            pet.stats_spd = int(stats.get("spd") or 0)
+    logger.info("已回填 pets.stats_total / stats_spd")
 
 
 def check_connection() -> tuple[bool, str]:

@@ -46,6 +46,7 @@ def _sse_stream(request: ChatRequest, user: CurrentUser):
             username=user.username,
             is_admin=user.is_admin,
             use_web=request.use_web,
+            fast_mode=request.fast_mode,
         ):
             yield chat_service.sse_frame(event)
     except Exception as exc:  # noqa: BLE001 - 流已开始，无法再改 HTTP 状态码
@@ -75,6 +76,7 @@ def chat(
             username=user.username,
             is_admin=user.is_admin,
             use_web=request.use_web,
+            fast_mode=request.fast_mode,
         )
     except Exception as exc:  # noqa: BLE001 - 缺 Key / 服务不可达要转成可读错误而不是 500
         logger.exception("问答失败（session_id=%s）", request.session_id)

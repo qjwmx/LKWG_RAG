@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useAuthStore } from '@/stores/auth'
@@ -21,6 +21,32 @@ const notice = ref('')
 const errorMsg = ref('')
 const activeDocument = ref<DocumentRecord | null>(null)
 const dropzone = ref<InstanceType<typeof UploadDropzone> | null>(null)
+let pollTimer: number | null = null
+
+const hasProcessing = computed(() => documents.value.some((d) => d.status === 'processing'))
+
+function stopPolling(): void {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+watch(
+  hasProcessing,
+  (active) => {
+    if (active && pollTimer === null) {
+      pollTimer = window.setInterval(() => {
+        void knowledge.loadDocuments().catch(() => undefined)
+      }, 2000)
+    } else if (!active) {
+      stopPolling()
+    }
+  },
+  { immediate: true },
+)
+
+onUnmounted(stopPolling)
 
 const supportedTypes = computed(() => categories.value?.supported_file_types ?? [])
 const defaultVersion = computed(() => categories.value?.default_version ?? 'v1.0')
@@ -65,10 +91,15 @@ async function onUpload(payload: {
     dropzone.value?.clear()
 
     const ok = results.value.filter((r) => r.status === 'success').length
+    const proc = results.value.filter((r) => r.status === 'processing').length
     const dup = results.value.filter((r) => r.status === 'duplicate').length
-    notice.value = `完成：新增 ${ok} 份，跳过重复 ${dup} 份${
-      Object.keys(failed.value).length ? `，失败 ${Object.keys(failed.value).length} 份` : ''
-    }。`
+    const failCount = Object.keys(failed.value).length
+    const parts: string[] = []
+    if (ok) parts.push(`新增 ${ok} 份`)
+    if (proc) parts.push(`后台处理中 ${proc} 份（完成后自动刷新）`)
+    if (dup) parts.push(`跳过重复 ${dup} 份`)
+    if (failCount) parts.push(`失败 ${failCount} 份`)
+    notice.value = parts.length ? `已提交：${parts.join('，')}。` : '提交完成。'
   } catch (exc) {
     errorMsg.value = exc instanceof Error ? exc.message : String(exc)
   } finally {
@@ -92,7 +123,7 @@ async function onRemove(documentId: string): Promise<void> {
 }
 
 async function onSeed(): Promise<void> {
-  if (!window.confirm('导入 6 份示例制度文档到公共知识库？')) return
+  if (!window.confirm('导入 3 份洛克王国示例机制文档到公共知识库？')) return
   busy.value = true
   try {
     const result = await knowledge.seed()
@@ -121,14 +152,11 @@ function onViewDocument(document: DocumentRecord): void {
       class="glass-region scrollbar-slim overflow-y-auto"
       style="height: calc(100vh - var(--shell-header-h))"
     >
-      <div class="mx-auto max-w-6xl space-y-4 p-4">
-        <!-- 页头包在卡片里：它是**裸文字**（标题 + 说明），
-             直接压在壁纸上时说明文字只有 4.22:1，低于 4.5。
-             包一层 .surface 后底色变实，与其它页一致。 -->
-        <div class="surface flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+      <div class="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+        <div class="surface-elevated flex flex-wrap items-center justify-between gap-3 px-5 py-4">
           <div>
-            <h1 class="text-xl font-semibold">知识库</h1>
-            <p class="text-xs ink-muted">
+            <h1 class="text-xl font-semibold tracking-tight">知识库</h1>
+            <p class="mt-0.5 text-xs ink-muted">
               <template v-if="auth.isAdmin">
                 你是管理员（root）：这里的列表包含<b>所有用户</b>的文档，你也可以删除任何一份。
               </template>
@@ -141,7 +169,7 @@ function onViewDocument(document: DocumentRecord): void {
             <button
               v-if="auth.isAdmin"
               type="button"
-              class="btn btn-outline btn-sm"
+              class="btn btn-outline btn-sm rounded-full px-4"
               :disabled="busy"
               @click="onSeed"
             >
@@ -150,11 +178,11 @@ function onViewDocument(document: DocumentRecord): void {
           </div>
         </div>
 
-        <!-- 指标组：极简数字卡，去掉 daisyUI stats 的大留白 -->
-        <div class="grid grid-cols-3 gap-3">
-          <div v-for="metric in metrics" :key="metric.label" class="surface px-4 py-3">
-            <div class="text-[11px] ink-subtle">{{ metric.label }}</div>
-            <div class="mt-0.5 text-2xl font-semibold tabular-nums">{{ metric.value }}</div>
+        <!-- 指标组：苹果/Notion 风格留白数字卡 -->
+        <div class="grid grid-cols-3 gap-3.5">
+          <div v-for="metric in metrics" :key="metric.label" class="surface px-5 py-4">
+            <div class="text-[11px] font-medium ink-subtle">{{ metric.label }}</div>
+            <div class="mt-1 text-2xl font-semibold tracking-tight tabular-nums">{{ metric.value }}</div>
           </div>
         </div>
 
@@ -174,11 +202,20 @@ function onViewDocument(document: DocumentRecord): void {
                 class="shrink-0 rounded px-1.5 py-px text-[11px]"
                 :class="{
                   'tint-success ink-success': item.status === 'success',
+                  'tint-info ink-info': item.status === 'processing',
                   'tint-warning ink-warning': item.status === 'duplicate',
                   'tint-error ink-error': item.status === 'failed',
                 }"
               >
-                {{ item.status === 'success' ? '已入库' : item.status === 'duplicate' ? '已存在' : '失败' }}
+                {{
+                  item.status === 'success'
+                    ? '已入库'
+                    : item.status === 'processing'
+                      ? '处理中'
+                      : item.status === 'duplicate'
+                        ? '已存在'
+                        : '失败'
+                }}
               </span>
               <span class="min-w-0 flex-1">
                 <b>{{ item.file_name }}</b> — {{ item.message }}

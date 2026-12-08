@@ -5,6 +5,7 @@ python-multipart>=0.0.9
 
 # ---- 数据 ----
 sqlalchemy>=2.0.30
+psycopg[binary]>=3.2.0
 pydantic>=2.7.0
 pydantic-settings>=2.3.0
 numpy>=1.26.0

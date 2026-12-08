@@ -447,15 +447,23 @@ def cache_search(
 
 # --------------------------------------------------------------------------- 维护
 
+_local_epoch: int = 0
+
+
+def local_epoch() -> int:
+    """进程内缓存重置代数（每次 reset_local_state 递增），供派生内存索引防止跨重置命中脏数据。"""
+    return _local_epoch
+
 
 def reset_local_state() -> None:
     """清空进程内缓存。测试用。"""
-    global _local_corpus_version
+    global _local_corpus_version, _local_epoch
     _denylist.clear()
     _login_failures.clear()
     _embed_cache.clear()
     _search_cache.clear()
     _local_corpus_version = "0"
+    _local_epoch += 1
 
 
 def stats() -> dict:

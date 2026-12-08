@@ -36,6 +36,8 @@ export const useChatStore = defineStore('chat', () => {
    * 是想连着问几个问题，每轮都要重新点一次会很烦。 */
   const useWeb = ref(false)
   const webStatus = ref<WebStatus | null>(null)
+  /** 快速问答模式：单次混合检索直出回答（1 次模型调用），与五 Agent 深度研究按需切换。 */
+  const fastMode = ref(false)
 
   /** 服务端是否真的能用联网（配了 key 且没被禁用）。
    *  没配时按钮禁用并显示「未配置」——比让用户点了没反应要好。 */
@@ -189,6 +191,7 @@ export const useChatStore = defineStore('chat', () => {
         // 服务端没配联网时不要发 true：发过去只会换来一条
         // web_unavailable 事件，白跑一趟
         use_web: useWeb.value && webAvailable.value,
+        fast_mode: fastMode.value,
         signal: controller.signal,
         onEvent: (event) => {
           // 五 Agent 的进度帧。前端按 type 分发，这里只关心进度，
@@ -342,6 +345,7 @@ export const useChatStore = defineStore('chat', () => {
     sessionsLoading,
     agents,
     useWeb,
+    fastMode,
     webStatus,
     webAvailable,
     pipelineActive,

@@ -116,7 +116,9 @@ class DocumentRecord(Base):
     updated_at: Mapped[dt.datetime] = _now_column()
 
     __table_args__ = (
-        UniqueConstraint("file_hash", name="documents_file_hash_key"),
+        # 按 (scope, owner, file_hash) 去重而非全局 file_hash：
+        # 不同用户的私有文档互相隔离，不能因为 A 上传过某文件就阻止 B 上传或泄露 A 的元数据。
+        UniqueConstraint("scope", "owner", "file_hash", name="documents_scope_owner_hash_key"),
         CheckConstraint(
             "status IN ('processing', 'success', 'failed')", name="documents_status_check"
         ),

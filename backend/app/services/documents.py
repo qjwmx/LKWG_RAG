@@ -70,7 +70,7 @@ def can_manage(document: dict, username: str, is_admin: bool) -> bool:
     )
 
 
-def ingest_bytes(
+def prepare_ingest(
     file_name: str,
     file_bytes: bytes,
     category: str,
@@ -80,9 +80,10 @@ def ingest_bytes(
     owner: str = "",
     scope: str = SCOPE_PUBLIC,
 ) -> dict:
-    """把一份文件写入知识库。返回 ``{status, message, document}``。
+    """入库准备阶段（同步快速完成）：校验 → 作用域去重 → 解析文本 → 原文落盘 → 写 processing 行。
 
-    ``status`` 为 ``success`` / ``duplicate`` / ``failed``。
+    返回 ``{status, message, document, text}``，其中 ``status`` 为
+    ``processing`` / ``duplicate`` / ``failed``。
     """
     file_name = Path(file_name).name or "未命名文件"
     suffix = Path(file_name).suffix.lower().lstrip(".")
@@ -92,29 +93,31 @@ def ingest_bytes(
             "message": f"不支持的文件类型：.{suffix or '(无扩展名)'}。"
             f"支持：{'、'.join(SUPPORTED_FILE_TYPES)}",
             "document": None,
+            "text": "",
         }
     if not file_bytes:
-        return {"status": "failed", "message": "文件内容为空。", "document": None}
+        return {"status": "failed", "message": "文件内容为空。", "document": None, "text": ""}
 
     file_hash = hashlib.sha256(file_bytes).hexdigest()
 
-    # 1. 去重。命中且已成功 -> duplicate；命中但上次失败 -> 复用该行重试。
-    existing = storage.get_document_by_hash(file_hash)
+    # 1. 作用域去重：公共库内去重、私有库仅在当前 owner 内去重，避免跨用户泄露或阻塞。
+    # 命中且已成功 -> duplicate；命中但上次失败 -> 复用该行重试。
+    existing = storage.get_document_by_hash(file_hash, scope=scope, owner=owner)
     if existing and existing.get("status") == "success":
         return {
             "status": "duplicate",
             "message": "该文档已存在（内容完全相同），已跳过。",
             "document": existing,
+            "text": "",
         }
 
     # 2. 解析
     try:
         text, parsed_suffix = parse(file_name, file_bytes)
     except ParseError as exc:
-        return {"status": "failed", "message": str(exc), "document": None}
+        return {"status": "failed", "message": str(exc), "document": None, "text": ""}
 
-    document_id = existing["id"] if existing else None
-    raw_path = _store_raw_file(file_hash, file_name, file_bytes)
+    raw_path = _store_raw_file(file_hash, file_name, file_bytes, scope=scope, owner=owner)
 
     if existing:
         document = storage.update_document(
@@ -153,11 +156,21 @@ def ingest_bytes(
                 "error": "",
             }
         )
-        document_id = document["id"]
 
-    # 3. 切分 + 嵌入 + 写切片
+    return {
+        "status": "processing",
+        "message": "已接收文件，正在后台切分与向量化…",
+        "document": document,
+        "text": text,
+    }
+
+
+def complete_ingest(document_id: str, file_name: str, text: str) -> dict:
+    """入库完成阶段（可由 BackgroundTasks 异步执行）：切分 → 嵌入 → 写切片 → 回写 success。"""
     try:
-        chunks = split_text(text)
+        doc_record = storage.get_document(document_id) or {}
+        doc_title = (doc_record.get("title") or Path(file_name).stem or "").strip()
+        chunks = split_text(text, doc_title=doc_title)
         if not chunks:
             raise IngestError("文档切分后没有可用内容。")
 
@@ -185,6 +198,39 @@ def ingest_bytes(
     }
 
 
+def ingest_bytes(
+    file_name: str,
+    file_bytes: bytes,
+    category: str,
+    title: str = "",
+    version: str = "",
+    source_label: str = "manual_upload",
+    owner: str = "",
+    scope: str = SCOPE_PUBLIC,
+) -> dict:
+    """把一份文件同步写入知识库。返回 ``{status, message, document}``。
+
+    ``status`` 为 ``success`` / ``duplicate`` / ``failed``。
+    """
+    prepared = prepare_ingest(
+        file_name=file_name,
+        file_bytes=file_bytes,
+        category=category,
+        title=title,
+        version=version,
+        source_label=source_label,
+        owner=owner,
+        scope=scope,
+    )
+    if prepared["status"] != "processing":
+        return {
+            "status": prepared["status"],
+            "message": prepared["message"],
+            "document": prepared["document"],
+        }
+    return complete_ingest(prepared["document"]["id"], file_name, prepared["text"])
+
+
 def _fail(document_id: str, message: str) -> dict | None:
     """把文档标为 failed，并补偿清理已落库的切片。
 
@@ -203,11 +249,19 @@ def _fail(document_id: str, message: str) -> dict | None:
         return None
 
 
-def _store_raw_file(file_hash: str, file_name: str, file_bytes: bytes) -> str:
-    """原文落盘。路径带 hash 前缀，避免同名文件互相覆盖。"""
+def _store_raw_file(
+    file_hash: str,
+    file_name: str,
+    file_bytes: bytes,
+    *,
+    scope: str = SCOPE_PUBLIC,
+    owner: str = "",
+) -> str:
+    """原文落盘。路径带作用域与 hash 前缀，避免同名或跨用户同内容文件互相覆盖/误删。"""
     try:
         RAW_DOCUMENT_DIR.mkdir(parents=True, exist_ok=True)
-        target = RAW_DOCUMENT_DIR / f"{file_hash[:12]}_{file_name}"
+        owner_tag = hashlib.sha256(f"{scope}:{owner}".encode("utf-8")).hexdigest()[:6]
+        target = RAW_DOCUMENT_DIR / f"{scope}_{owner_tag}_{file_hash[:12]}_{file_name}"
         target.write_bytes(file_bytes)
         return str(target)
     except OSError:

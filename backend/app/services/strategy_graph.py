@@ -53,7 +53,8 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.domain.roco import ALL_TYPES, GAME_NAME
-from app.services import checkpoint, roco_store, web_search
+from app.services import agent_common, checkpoint, roco_store, web_search
+from app.services.agent_common import ResearchPlan, ResearchUnit, ReviewVerdict
 
 logger = logging.getLogger(__name__)
 
@@ -64,20 +65,6 @@ MAX_RESEARCH_UNITS = 4
 
 
 # --------------------------------------------------------------------------- 结构化输出模型
-
-
-class ResearchUnit(BaseModel):
-    """一个研究单元。Planner 拆解出来的子问题。"""
-
-    topic: str = Field(description="要研究的具体问题，一句话，必须可独立回答")
-    reason: str = Field(description="为什么这个子问题对最终结论必要")
-
-
-class ResearchPlan(BaseModel):
-    """Planner 的输出。"""
-
-    brief: str = Field(description="把用户问题重述成具体、可执行的研究简报")
-    units: list[ResearchUnit] = Field(description="拆解出的研究单元，2-4 个")
 
 
 class Finding(BaseModel):
@@ -95,17 +82,6 @@ class Citation(BaseModel):
     kind: str = Field(description="lineup / pet / skill")
     ref_id: str = Field(description="阵容 id 或精灵名")
     title: str = Field(description="展示标题")
-
-
-class ReviewVerdict(BaseModel):
-    """Reviewer 的裁决。"""
-
-    verdict: Literal["pass", "revise"] = Field(description="pass 表示可以定稿")
-    notes: str = Field(default="", description="给 Writer 的修改意见")
-    evidence_gaps: list[str] = Field(
-        default_factory=list,
-        description="证据缺口。非空且无法靠改写弥补时，会退回 Researcher 补证",
-    )
 
 
 # --------------------------------------------------------------------------- 状态
@@ -184,28 +160,8 @@ _WEB_GUARD = web_search.WEB_GUARD
 
 
 def _model(tags: list[str] | None = None, temperature: float = 0.2):
-    """构造对话模型。
-
-    ``tags`` 会传给底层调用——``nostream`` 让这次调用的 token
-    **不出现在 stream_mode="messages" 流里**。结构化输出的调用必须带上，
-    否则 JSON 会污染前端的正文流。
-    """
-    from langchain_openai import ChatOpenAI
-
-    from app.observability import LLM_HANDLER
-
-    if not settings.llm_api_key:
-        raise RuntimeError("未配置 LLM_API_KEY，无法调用对话模型。")
-    return ChatOpenAI(
-        model=settings.llm_model,
-        base_url=settings.llm_base_url,
-        api_key=settings.llm_api_key,
-        temperature=temperature,
-        tags=tags or [],
-        # 同 rag_graph.get_chat_model：构造处绑一次，覆盖全部调用路径。
-        # 单例，且不要在 invoke 时重复传 callbacks（会重复计数）。
-        callbacks=[LLM_HANDLER],
-    )
+    """构造对话模型（委托给 ``agent_common.build_chat_model``，保留模块级入口便于测试 monkeypatch）。"""
+    return agent_common.build_chat_model(tags=tags, temperature=temperature)
 
 
 def _structured(schema, tags: list[str] | None = None):

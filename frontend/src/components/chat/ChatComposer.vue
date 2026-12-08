@@ -45,45 +45,59 @@ function resize(): void {
   <!-- 输入区：半透明底而不是 bg-base-100。
        它坐在 ChatView 的 .glass-region 上，所以不需要自己再做模糊
        （底下的模糊已经做过了），只叠一层更实的填充把输入框衬托出来。 -->
-  <div class="bg-base-100/50 border-t px-3 py-3 sm:px-4" style="border-color: var(--hairline)">
-    <div class="mx-auto flex max-w-4xl items-end gap-2">
+  <div class="px-4 pb-4 pt-2 sm:px-6 sm:pb-5">
+    <div
+      class="surface-elevated mx-auto max-w-3xl rounded-2xl p-3 transition-all focus-within:border-primary/50"
+    >
       <textarea
         ref="textarea"
         v-model="text"
-        rows="1"
-        class="textarea scrollbar-slim max-h-[200px] flex-1 resize-none leading-relaxed"
-        placeholder="问机制，例如：双属性精灵的克制倍率怎么算？（Enter 发送，Shift+Enter 换行）"
+        rows="2"
+        class="scrollbar-slim max-h-[180px] w-full resize-none bg-transparent px-1.5 py-1 text-[15px] leading-relaxed outline-none placeholder:opacity-55"
+        placeholder="向洛克王国知识库提问，例如：双属性精灵的克制倍率怎么算？"
         :disabled="disabled"
         @keydown="onKeydown"
         @input="resize"
       />
 
-      <button
-        v-if="streaming"
-        type="button"
-        class="btn btn-error btn-square"
-        title="停止生成"
-        @click="emit('stop')"
+      <div
+        class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+        style="border-color: var(--hairline)"
       >
-        <span class="block h-3 w-3 rounded-[2px] bg-current" />
-      </button>
-      <button
-        v-else
-        type="button"
-        class="btn btn-primary btn-square"
-        :disabled="disabled || !text.trim()"
-        title="发送"
-        @click="submit"
-      >
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 24 24"
-          fill="currentColor"
-          class="h-5 w-5"
-        >
-          <path d="M3.4 20.4l17.45-7.48a1 1 0 000-1.84L3.4 3.6a.993.993 0 00-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z" />
-        </svg>
-      </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <slot name="toolbar" />
+        </div>
+
+        <div class="flex items-center gap-2">
+          <span class="hidden text-[11px] ink-subtle sm:inline">Enter 发送</span>
+          <button
+            v-if="streaming"
+            type="button"
+            class="btn btn-error btn-sm btn-circle"
+            title="停止生成"
+            @click="emit('stop')"
+          >
+            <span class="block h-2.5 w-2.5 rounded-[2px] bg-current" />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn btn-primary btn-sm btn-circle"
+            :disabled="disabled || !text.trim()"
+            title="发送"
+            @click="submit"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              class="h-4 w-4"
+            >
+              <path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8-8-8z" />
+            </svg>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>

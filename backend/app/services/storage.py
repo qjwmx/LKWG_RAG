@@ -104,11 +104,28 @@ def get_document(document_id: str) -> dict | None:
     return _orm_to_dict(row) if row else None
 
 
-def get_document_by_hash(file_hash: str) -> dict | None:
+def get_document_by_hash(
+    file_hash: str,
+    *,
+    scope: str | None = None,
+    owner: str | None = None,
+) -> dict | None:
+    """按内容哈希查重。
+
+    - ``scope='public'``：公共库内全局去重；
+    - ``scope='private'``：仅在 ``owner`` 自己的私有库内去重，避免跨用户冲突与元数据泄露；
+    - 两者皆省略时保持向后兼容，按 ``file_hash`` 匹配首条。
+    """
+    stmt = select(DocumentRecord).where(DocumentRecord.file_hash == file_hash)
+    if scope == SCOPE_PUBLIC:
+        stmt = stmt.where(DocumentRecord.scope == SCOPE_PUBLIC)
+    elif scope == SCOPE_PRIVATE:
+        stmt = stmt.where(
+            DocumentRecord.scope == SCOPE_PRIVATE,
+            DocumentRecord.owner == (owner or ""),
+        )
     with transaction() as session:
-        row = session.execute(
-            select(DocumentRecord).where(DocumentRecord.file_hash == file_hash)
-        ).scalars().first()
+        row = session.execute(stmt).scalars().first()
     return _orm_to_dict(row) if row else None
 
 

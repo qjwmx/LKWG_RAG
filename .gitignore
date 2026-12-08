@@ -5,41 +5,19 @@ __pycache__/
 .pytest_cache/
 
 # 运行时数据（数据库、上传的原始文件、爬虫缓存、测试临时目录）
-backend/data/raw_documents/
-backend/data/test-tmp/
-
-# ★ 数据库：**必须用通配规则，不能只写 backend/data/*.db**。
-#
-# 只限定目录会漏掉三类真实存在的库（都含 checkpoints 表）：
-#   backend/ckpt_probe.db            —— checkpoint 探测脚本的产物
-#   backend/tmp0eoktpod/cp.db        —— 脚本用 tempfile 建库时回退到工作目录
-#   backend/tmp2hgp0ehn/cp2.db       —— 同上，目录名还是随机后缀
-# 它们**位置不可预测**，所以按扩展名兜底。漏掉它们的后果很具体：
-# 下次有人跑一遍 pytest / 探针脚本再 `git add -A`，就会把 checkpoint 库
-# （含真实对话线程与 findings）提交进公开仓库。
 *.db
 *.db-wal
 *.db-shm
-*.sqlite
-*.sqlite3
-*.dump
-*.sql
+backend/data/*.db
+backend/data/raw_documents/
+backend/data/_scrape_cache/
+backend/data/test-tmp/
+backend/tmp*/
 
-# tempfile 回退到工作目录时留下的临时目录（backend/tmp0eoktpod 等）。
-# 见 tests/conftest.py 里"系统临时目录不可写时会回退到当前工作目录"的说明。
-backend/tmp*
-
-# 爬虫缓存整体是运行时产物（阵容抓取结果），但**两个图片 URL 缓存例外**：
-#   pet_images.json / skill_icons.json
-# seed_loader 从它们读精灵头像与技能图标 URL（见 app/scraper/seed_loader.py），
-# 而 tests/test_roco.py 有 4 条断言要求"大部分精灵/技能有图"。
-# 它们只有 150KB 且**只含 bwiki 的公开图片 URL**，不含任何密钥或用户数据，
-# 所以随仓库分发——否则**克隆后跑 pytest 必挂 4 条**（新人会以为是代码坏了）。
-# 注意必须写成 `_scrape_cache/*` 而不是排除目录本身：目录被整体排除时，
-# 后面的 `!` 反选规则不会生效。
-backend/data/_scrape_cache/*
-!backend/data/_scrape_cache/pet_images.json
-!backend/data/_scrape_cache/skill_icons.json
+# SQLite WAL 模式的伴生文件（db/session.py 里开了 PRAGMA journal_mode=WAL）。
+# 它们是**运行时状态**，不是数据本体；提交进仓库会让别人拿到过期的 WAL。
+backend/data/*.db-wal
+backend/data/*.db-shm
 
 # 爬虫运行日志（run_scrape 的 Tee-Object 输出）
 backend/scrape_*.log
@@ -65,58 +43,17 @@ node_modules/
 frontend/dist/
 *.local
 
-# ★ package-lock.json **必须入库**（不要加到忽略列表）。
-# 它是 Ubuntu / Docker 部署时 `npm ci` 的依据：没有它就无法保证
-# "服务器上装出来的依赖和开发机完全一致"，也无法复现问题。
-# pnpm-lock.yaml 同样保留（用 pnpm 的人走那条路）。
-#
-# 反过来，以下这些**是**运行时产物，不该入库：
-.pnpm-store/
-frontend/.vite/
-
-# 本地配置与密钥 —— **本仓库会公开，这一节是最后一道防线**
-#
-# 只写 `.env` 是不够的：`.env.local`、`backend/.env.prod` 这类变体
-# 用默认规则一个都盖不住，而它们同样装着 LLM key 与 JWT 密钥。
+# 本地配置与密钥
 .env
-.env.*
-!.env.example
-**/.env
-**/.env.*
-!**/.env.example
-
-# 各类密钥/证书文件（不管放在哪一层）
-*.pem
-*.key
-*.p12
-*.pfx
-*.jks
-*.keystore
-id_rsa*
-id_ed25519*
-*.ppk
-.pypirc
-.npmrc.local
-.netrc
-
-# 凭据导出与云平台配置
-credentials.json
-service-account*.json
-.aws/
-.gcloud/
-kubeconfig*
-
-# 本地数据库与转储的规则已统一放在文件开头（`*.db` 那一节），
-# 那里有完整说明：为什么必须用通配而不是限定 backend/data/。
-
-# 日志（可能含请求头里的 Authorization 与用户提问原文）
-*.log
 
 # 工具产物
 _acl-recovery/
+.pnpm-store/
 pip-build-tracker-*/
 pip-ephem-wheel-cache-*/
 pip-install-*/
+pip-metadata-*/
+pip-unpack-*/
 .idea/
 
 # 截图脚本（scripts/shot.py）的产物与临时 Chrome 数据目录。

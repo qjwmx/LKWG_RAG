@@ -72,6 +72,10 @@ class PetRecord(Base):
     # 且索引友好。写入时由 seed_loader 保证与 attributes 同步。
     attributes_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     stats: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    # 种族值总和与速度的冗余整型列：用于 SQL 过滤与排序，避免依赖 SQLite 专属的 json_extract，
+    # 同时支持直接走索引，SQLite 与 PostgreSQL 行为完全一致。
+    stats_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stats_spd: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     ability: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     # 进化链：[[{no,name,level}], ...]，可能为 null
     evolution_chain: Mapped[list | None] = mapped_column(JSON, nullable=True)
@@ -90,6 +94,8 @@ class PetRecord(Base):
         UniqueConstraint("name", "form", name="pets_name_form_key"),
         Index("pets_name_idx", "name"),
         Index("pets_no_idx", "no"),
+        Index("pets_stats_total_idx", "stats_total"),
+        Index("pets_stats_spd_idx", "stats_spd"),
     )
 
 

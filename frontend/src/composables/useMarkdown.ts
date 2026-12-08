@@ -13,8 +13,32 @@
  */
 
 import MarkdownIt from 'markdown-it'
-import hljs from 'highlight.js/lib/common'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import markdown from 'highlight.js/lib/languages/markdown'
+import python from 'highlight.js/lib/languages/python'
+import sql from 'highlight.js/lib/languages/sql'
+import typescript from 'highlight.js/lib/languages/typescript'
+import yaml from 'highlight.js/lib/languages/yaml'
 import DOMPurify from 'dompurify'
+
+// 按需注册常用语言（替代 highlight.js/lib/common 全量 35+ 语言包，显著减小首屏 JS 体积）
+hljs.registerLanguage('bash', bash)
+hljs.registerLanguage('sh', bash)
+hljs.registerLanguage('javascript', javascript)
+hljs.registerLanguage('js', javascript)
+hljs.registerLanguage('json', json)
+hljs.registerLanguage('markdown', markdown)
+hljs.registerLanguage('md', markdown)
+hljs.registerLanguage('python', python)
+hljs.registerLanguage('py', python)
+hljs.registerLanguage('sql', sql)
+hljs.registerLanguage('typescript', typescript)
+hljs.registerLanguage('ts', typescript)
+hljs.registerLanguage('yaml', yaml)
+hljs.registerLanguage('yml', yaml)
 
 const md = new MarkdownIt({
   html: false,
@@ -25,14 +49,10 @@ const md = new MarkdownIt({
       try {
         return hljs.highlight(code, { language, ignoreIllegals: true }).value
       } catch {
-        // 落到下面的自动识别
+        return ''
       }
     }
-    try {
-      return hljs.highlightAuto(code).value
-    } catch {
-      return ''
-    }
+    return ''
   },
 })
 

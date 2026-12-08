@@ -54,12 +54,7 @@ def list_pets(
     if keyword:
         stmt = stmt.where(PetRecord.name.like(f"%{keyword.strip()}%"))
     if min_total > 0:
-        # 种族值总和存在 JSON 里，用 json_extract 过滤。
-        # SQLite 与 PostgreSQL 的语法不同，这里只支持 SQLite；
-        # 换 PG 时改成 (stats->>'total')::int 即可。
-        stmt = stmt.where(
-            func.cast(func.json_extract(PetRecord.stats, "$.total"), Integer) >= min_total
-        )
+        stmt = stmt.where(PetRecord.stats_total >= min_total)
     if attributes:
         # **不能对 JSON 列做 LIKE 匹配属性名**：SQLAlchemy 把非 ASCII 存成
         # 转义形式（「火」存成 `["\u706b"]`），用 LIKE '%火%' 永远匹配不到，
@@ -88,20 +83,11 @@ def _apply_pet_sort(stmt, sort: str):
     由数据库决定，翻页会看到重复或漏项。
     """
     if sort == "total_desc":
-        return stmt.order_by(
-            func.cast(func.json_extract(PetRecord.stats, "$.total"), Integer).desc(),
-            PetRecord.no.asc(),
-        )
+        return stmt.order_by(PetRecord.stats_total.desc(), PetRecord.no.asc())
     if sort == "total_asc":
-        return stmt.order_by(
-            func.cast(func.json_extract(PetRecord.stats, "$.total"), Integer).asc(),
-            PetRecord.no.asc(),
-        )
+        return stmt.order_by(PetRecord.stats_total.asc(), PetRecord.no.asc())
     if sort == "speed_desc":
-        return stmt.order_by(
-            func.cast(func.json_extract(PetRecord.stats, "$.spd"), Integer).desc(),
-            PetRecord.no.asc(),
-        )
+        return stmt.order_by(PetRecord.stats_spd.desc(), PetRecord.no.asc())
     if sort == "name":
         return stmt.order_by(PetRecord.name.asc(), PetRecord.no.asc())
     return stmt.order_by(PetRecord.no.asc(), PetRecord.form.asc())
@@ -115,9 +101,7 @@ def count_pets(
     if keyword:
         stmt = stmt.where(PetRecord.name.like(f"%{keyword.strip()}%"))
     if min_total > 0:
-        stmt = stmt.where(
-            func.cast(func.json_extract(PetRecord.stats, "$.total"), Integer) >= min_total
-        )
+        stmt = stmt.where(PetRecord.stats_total >= min_total)
     if attributes:
         clauses = [
             literal(" ").concat(PetRecord.attributes_text).concat(" ").like(f"% {a} %")
@@ -590,3 +574,111 @@ def stats() -> dict:
         "lineups_pve": count_lineups("pve"),
         "lineups_total": count_lineups("全部"),
     }
+
+
+# --------------------------------------------------------------------------- 对话融合：结构化领域事实探测
+
+_MATCHUP_CUES = ("克制", "弱点", "怕什么", "怕哪", "抵抗", "倍率", "反制", "怎么打", "优势", "劣势")
+
+
+def lookup_domain_context(question: str, *, max_pets: int = 2, max_skills: int = 2) -> str:
+    """从结构化领域表（pets / skills / type_matchup / lineups）探测与问题相关的精确事实。
+
+    供对话模式（``rag_graph``）做 **SQL + 向量双库融合** 使用：
+    用户在机制问答页直接问「寂灭骨龙速度多少」「火系克制哪些属性」「星陨威力多少」时，
+    无需依赖是否上传过对应文档，即可拿到 100% 精确的图鉴数值与属性克制矩阵。
+    库里无领域数据或未命中任何实体时返回空串（不干扰纯文档问答）。
+    """
+    text = (question or "").strip()
+    if not text:
+        return ""
+
+    from app.domain.roco import ALL_TYPES, TYPE_MATCHUP
+
+    blocks: list[str] = []
+
+    try:
+        with transaction() as session:
+            pet_names = [
+                r[0]
+                for r in session.execute(select(PetRecord.name).distinct()).all()
+                if r[0] and len(r[0]) >= 2
+            ]
+            skill_names = [
+                r[0]
+                for r in session.execute(select(SkillRecord.name).distinct()).all()
+                if r[0] and len(r[0]) >= 2
+            ]
+    except Exception:  # noqa: BLE001 - 领域表不可用时降级为空，不阻断对话
+        logger.debug("领域实体探测跳过", exc_info=True)
+        return ""
+
+    # 1. 匹配精灵（按名字长度降序，避免短名截胡长名）
+    matched_pets: list[str] = []
+    for name in sorted(pet_names, key=len, reverse=True):
+        if name in text and name not in matched_pets:
+            matched_pets.append(name)
+            if len(matched_pets) >= max_pets:
+                break
+
+    for pet_name in matched_pets:
+        pet = get_pet(pet_name)
+        if not pet:
+            continue
+        st = pet.get("stats") or {}
+        attrs = " / ".join(pet.get("attributes") or []) or "未知"
+        ability = pet.get("ability") or {}
+        ability_str = f"{ability.get('name', '')}（{ability.get('description', '')}）" if ability.get("name") else "无"
+        lineups = find_lineups_by_pet(pet_name, lineup_type="pvp", limit=5)
+        mates = teammates_of(pet_name, lineup_type="pvp", limit=5) if lineups else []
+        mate_str = "、".join(f"{m['pet_name']}({m['together_count']}套)" for m in mates) if mates else "暂无投稿统计"
+        blocks.append(
+            f"### 精灵图鉴：{pet['name']}（#{pet['no']}）\n"
+            f"- 属性：{attrs}\n"
+            f"- 种族值：总和 {st.get('total', '-')}（HP {st.get('hp', '-')} / 物攻 {st.get('atk', '-')} / "
+            f"魔攻 {st.get('sp_atk', '-')} / 物防 {st.get('def', '-')} / 魔防 {st.get('sp_def', '-')} / 速度 {st.get('spd', '-')}）\n"
+            f"- 特性：{ability_str}\n"
+            f"- PvP 玩家投稿阵容数：{len(lineups)}+ 套；常见协同队友：{mate_str}（注：玩家投稿不代表对局使用率或强度排名）"
+        )
+
+    # 2. 匹配技能（排除已命中的精灵名，避免同名重复）
+    matched_skills: list[str] = []
+    for name in sorted(skill_names, key=len, reverse=True):
+        if name in text and name not in matched_pets and name not in matched_skills:
+            matched_skills.append(name)
+            if len(matched_skills) >= max_skills:
+                break
+
+    if matched_skills:
+        skill_map = get_skills(matched_skills)
+        for sname in matched_skills:
+            sk = skill_map.get(sname)
+            if not sk:
+                continue
+            blocks.append(
+                f"### 技能图鉴：{sk['name']}\n"
+                f"- 属性：{sk['attribute'] or '未知'} | 分类：{sk['category'] or '未知'} | "
+                f"威力：{sk['power']} | 能耗：{sk['cost']}\n"
+                f"- 效果：{sk['description'] or '无'}"
+            )
+
+    # 3. 匹配属性克制查询（需同时出现「<属性>系/属性」与克制类意图词）
+    if any(cue in text for cue in _MATCHUP_CUES):
+        matched_types = [
+            t for t in ALL_TYPES if t != "无" and (f"{t}系" in text or f"{t}属性" in text)
+        ]
+        for attr in matched_types[:3]:
+            rel = TYPE_MATCHUP.get(attr, {})
+            strong = "、".join(rel.get("strong_against") or []) or "无"
+            resisted = "、".join(rel.get("resisted_by") or []) or "无"
+            weak_to = "、".join(
+                atk for atk, info in TYPE_MATCHUP.items() if attr in (info.get("strong_against") or [])
+            ) or "无"
+            blocks.append(
+                f"### 属性克制：{attr}系\n"
+                f"- 攻击克制（2x）：{strong}\n"
+                f"- 攻击被抵抗（0.5x）：{resisted}\n"
+                f"- 防御弱点（被 2x 克制）：{weak_to}"
+            )
+
+    return "\n\n".join(blocks)

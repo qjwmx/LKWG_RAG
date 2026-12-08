@@ -3,15 +3,31 @@
 统一实现 LangChain 的 ``Embeddings`` 接口，于是检索链路里拿到的是标准
 ``embed_documents`` / ``embed_query``，换后端不影响调用方。
 
-三种实现，由 ``EMBEDDING_PROVIDER`` 选择：
+两种实现，由 ``EMBEDDING_PROVIDER`` 选择：
 
-- ``ollama`` —— 本地常驻，**默认**。走 Ollama 的 OpenAI 兼容端点
-  （``/v1/embeddings``），因此复用 ``langchain-openai``，不需要额外依赖。
-- ``openai`` —— 任意 OpenAI 兼容的嵌入服务。
+- ``openai`` —— 任意 OpenAI 兼容的嵌入服务（**默认**）。包括云端 API
+  （OpenAI / 硅基流动 / 阿里云百炼 / 智谱等），也包括自建的 vLLM、
+  Xinference、TEI 等。只需要 ``EMBEDDING_BASE_URL`` + ``EMBEDDING_API_KEY``
+  + ``EMBEDDING_MODEL`` + ``EMBEDDING_DIM`` 四项配置。
 - ``hash``   —— 确定性**伪**嵌入。它不做任何语义编码，只是把文本映射成一个
   固定维度的向量。**它的存在只为了一件事：在完全没有外部服务时让界面能跑通**
   （上传、切分、入库、检索、流式渲染的链路都是真的，只有"检索得准不准"是假的）。
   ``/system/health`` 会把它标成 degraded，前端顶部也会提示。
+
+为什么不再内置本地嵌入后端
+--------------------------
+早期版本内置过 Ollama（走它的 OpenAI 兼容端点）。移除的理由：
+
+1. **它不是必需品**。Ollama 提供的正是「OpenAI 兼容的 ``/v1/embeddings``」，
+   而这与 ``openai`` 这条路径**完全相同**——留着它只是给同一种协议多写了一个
+   配置分支，属于重复实现。
+2. **部署负担明显**。装 Ollama + 拉一个 4B 模型要 2.5 GB 磁盘和几 GB 内存，
+   而多数服务器上跑一个嵌入服务并不划算；云端嵌入按量计费通常更省。
+3. **配置项越多越容易配错**。``EMBEDDING_DIM`` 必须与模型实际输出严格一致，
+   多一个后端就多一组「模型名 / 维度」组合容易对不上。
+
+确实想本地跑嵌入的，用 vLLM / Xinference / TEI 起一个 OpenAI 兼容端点，
+然后 ``EMBEDDING_PROVIDER=openai`` 指过去即可，功能完全等价。
 """
 
 from __future__ import annotations
@@ -19,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import struct
+import time
 
 import numpy as np
 from langchain_core.embeddings import Embeddings
@@ -57,7 +74,7 @@ class _DimensionGuard:
 
 
 class OpenAICompatibleEmbedding(Embeddings):
-    """OpenAI 兼容的嵌入（含 Ollama 的 /v1 端点）。
+    """OpenAI 兼容的嵌入服务。
 
     ``trust_env=False`` 的等价物：显式传入 ``http_client``，避免 httpx 读取系统代理
     （Windows 上来自注册表，环境变量里看不到）把 127.0.0.1 的回环请求也发进代理，
@@ -90,35 +107,55 @@ class OpenAICompatibleEmbedding(Embeddings):
             )
         return self._client
 
+    def _embed_batch(self, batch: list[str]) -> list[list[float]]:
+        """单批嵌入，对 429 / 5xx / 网络抖动做轻量重试，4xx 客户端错误立即抛出。"""
+        max_attempts = 3
+        delay = 0.5
+        client = self._get_client()
+        for attempt in range(1, max_attempts + 1):
+            try:
+                response = client.embeddings.create(model=self.model, input=batch)
+                items = list(response.data)
+                if items and getattr(items[0], "index", None) is not None:
+                    items.sort(key=lambda item: item.index)
+                return [item.embedding for item in items]
+            except EmbeddingError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                status_code = getattr(exc, "status_code", None)
+                retryable = (
+                    status_code in (408, 429, 500, 502, 503, 504)
+                    or type(exc).__name__ in ("APITimeoutError", "APIConnectionError", "RateLimitError", "InternalServerError")
+                )
+                if retryable and attempt < max_attempts:
+                    logger.warning(
+                        "%s 第 %d/%d 次嵌入请求失败（%s），%.1fs 后重试",
+                        self.label,
+                        attempt,
+                        max_attempts,
+                        type(exc).__name__,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise EmbeddingError(
+                    f"{self.label} 嵌入失败（{self.base_url}）：{type(exc).__name__}: {exc}"
+                ) from exc
+        raise EmbeddingError(f"{self.label} 嵌入失败（{self.base_url}）：超过最大重试次数")
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        try:
-            response = self._get_client().embeddings.create(model=self.model, input=texts)
-        except EmbeddingError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 转成可读提示
-            raise EmbeddingError(
-                f"{self.label} 嵌入失败（{self.base_url}）：{type(exc).__name__}: {exc}"
-            ) from exc
-        return self._guard.check([item.embedding for item in response.data])
+        batch_size = max(1, int(settings.embedding_batch_size or 16))
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start : start + batch_size]
+            vectors.extend(self._embed_batch(batch))
+        return self._guard.check(vectors)
 
     def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
-
-
-class OllamaEmbedding(OpenAICompatibleEmbedding):
-    """本地 Ollama。走它的 OpenAI 兼容端点，因此复用同一个实现。"""
-
-    def __init__(self) -> None:
-        base = settings.ollama_base_url.rstrip("/")
-        super().__init__(
-            base_url=f"{base}/v1",
-            # Ollama 的兼容端点不校验 key，但 SDK 要求非空
-            api_key=settings.embedding_api_key or "ollama",
-            model=settings.embedding_model,
-            label=f"ollama · {settings.embedding_model}",
-        )
 
 
 class HashEmbedding(Embeddings):
@@ -168,11 +205,8 @@ def get_provider() -> Embeddings:
     if _provider is not None:
         return _provider
 
-    kind = (settings.embedding_provider or "ollama").strip().lower()
-    if kind == "ollama":
-        _provider = OllamaEmbedding()
-        _provider_name = "ollama"
-    elif kind == "openai":
+    kind = (settings.embedding_provider or "openai").strip().lower()
+    if kind == "openai":
         _provider = OpenAICompatibleEmbedding(
             base_url=settings.embedding_base_url or settings.llm_base_url,
             api_key=settings.embedding_api_key or settings.llm_api_key,
@@ -184,9 +218,14 @@ def get_provider() -> Embeddings:
         _provider = HashEmbedding()
         _provider_name = "hash"
     else:
-        logger.warning("未知的 EMBEDDING_PROVIDER=%r，回退到 hash", kind)
-        _provider = HashEmbedding()
-        _provider_name = "hash"
+        # 老配置里的 ``ollama`` 会走到这里。不能静默回退到 hash——那会让
+        # 「检索没有语义意义」这件事被藏起来。抛错并给出可直接照做的修法。
+        raise EmbeddingError(
+            f"不支持的 EMBEDDING_PROVIDER={kind!r}。可选：openai | hash。"
+            f"原先的 ollama 后端已移除——本地跑嵌入请用 vLLM / Xinference / TEI "
+            f"起一个 OpenAI 兼容端点，然后把 EMBEDDING_PROVIDER 设为 openai 并填 "
+            f"EMBEDDING_BASE_URL / EMBEDDING_MODEL / EMBEDDING_DIM。"
+        )
     return _provider
 
 
@@ -197,8 +236,6 @@ def provider_name() -> str:
 
 def describe_provider() -> str:
     kind = provider_name()
-    if kind == "ollama":
-        return f"ollama · {settings.embedding_model}"
     if kind == "openai":
         return f"openai-compatible · {settings.embedding_model}"
     return "hash（伪嵌入，仅用于跑通界面，检索结果无语义意义）"

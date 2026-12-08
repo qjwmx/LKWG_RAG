@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, toRef, watch } from 'vue'
 import type { ChatMessage, SourceDoc } from '@/api/types'
 import { useAutoScroll } from '@/composables/useAutoScroll'
 import ChatMessageItem from './ChatMessage.vue'
@@ -18,7 +18,7 @@ const emit = defineEmits<{
 
 const container = ref<HTMLElement | null>(null)
 // 用消息数组本身作为滚动触发源：长度变化（新消息）与内容变化（流式追加）都会触发
-const { showJumpButton, scrollToBottom, attach } = useAutoScroll(container, ref(props.messages))
+const { showJumpButton, scrollToBottom, attach } = useAutoScroll(container, toRef(props, 'messages'))
 
 watch(container, (el) => {
   if (el) attach()
@@ -37,37 +37,40 @@ const starters = [
 
 <template>
   <div class="relative flex-1 overflow-hidden">
-    <div ref="container" class="scrollbar-slim h-full overflow-y-auto px-3 py-4 sm:px-4">
-      <div class="mx-auto max-w-4xl">
-        <!-- 空态：欢迎语 + 推荐问题。
-             ★ 包在 .surface 卡片里，而不是直接放在内容区背景上。
-             内容区的 .glass-region 只有 28%/40%（为了壁纸可见），
-             裸文字压在上面最弱一档只有 3.8:1 / 2.0:1。
-             文字必须落在卡片（55%/86%）上才达标。 -->
-        <div v-if="!messages.length" class="surface mt-8 flex flex-col items-center justify-center px-4 py-12">
+    <div ref="container" class="scrollbar-slim h-full overflow-y-auto px-4 py-6 sm:px-6">
+      <div class="mx-auto max-w-3xl">
+        <!-- Apple / Notion / Perplexity 极简欢迎页：大留白 + 清晰排版 -->
+        <div
+          v-if="!messages.length"
+          class="surface-elevated rise-in mt-8 flex flex-col items-center justify-center px-6 py-12 text-center sm:mt-14 sm:px-10 sm:py-14"
+        >
           <div
-            class="bg-primary text-primary-content mb-4 flex h-14 w-14 items-center justify-center rounded-2xl text-2xl font-bold"
+            class="brand-badge mb-5 flex h-12 w-12 items-center justify-center rounded-2xl text-xl font-bold"
           >
             洛
           </div>
-          <h2 class="text-xl font-semibold">洛克王国机制问答</h2>
-          <p class="mt-1 text-sm ink-muted">
-            {{ userName ? `${userName}，` : '' }}基于已入库文档回答，并标注引用来源
-          </p>
-          <p class="mt-1 text-xs ink-subtle">
-            想按精灵查阵容、或让五个 Agent 做深度攻略研究，请到「阵容与攻略」
+          <h2 class="text-2xl font-semibold tracking-tight sm:text-[28px]">
+            {{ userName ? `${userName}，想了解什么机制？` : '洛克王国机制问答' }}
+          </h2>
+          <p class="mt-2 max-w-md text-sm leading-relaxed ink-muted">
+            基于已入库文档进行向量 + 词法混合检索，回答附带可溯源的原文片段。
           </p>
 
-          <div class="mt-8 grid w-full max-w-2xl gap-2 sm:grid-cols-2">
+          <div class="mt-8 grid w-full max-w-2xl gap-2.5 sm:grid-cols-2">
             <button
               v-for="(starter, i) in starters"
               :key="starter"
               type="button"
-              class="surface surface-interactive rise-in hover:bg-base-content/5 h-auto px-3 py-2.5 text-left text-sm font-normal"
+              class="surface surface-interactive rise-in group flex items-center justify-between gap-3 rounded-xl px-4 py-3.5 text-left text-[13px] font-medium"
               :style="{ '--i': String(i) }"
               @click="emit('ask', starter)"
             >
-              {{ starter }}
+              <span class="leading-snug">{{ starter }}</span>
+              <span
+                class="ink-subtle shrink-0 text-xs transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-primary"
+              >
+                →
+              </span>
             </button>
           </div>
         </div>

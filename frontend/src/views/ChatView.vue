@@ -27,8 +27,8 @@ const {
   sessionsLoading,
   agents,
   useWeb,
+  fastMode,
   webAvailable,
-  webStatus,
 } = storeToRefs(chat)
 
 const drawerOpen = ref(false)
@@ -106,40 +106,6 @@ function onOpenSource(source: SourceDoc): void {
           <span class="text-sm ink-muted">历史会话</span>
         </div>
 
-        <!-- 知识范围：只在选定的分类里检索。
-             半透明底（原来是 bg-base-100 不透明，会把壁纸挡成一条白带）。 -->
-        <div
-          class="bg-base-100/40 flex flex-wrap items-center gap-2 border-b px-3 py-2"
-          style="border-color: var(--hairline)"
-        >
-          <label class="flex shrink-0 items-center gap-2 text-xs">
-            <!-- whitespace-nowrap：不加的话"知识范围"会在窄容器里
-                 被拆成两行（"知识" / "范围"），看起来像排版坏了。 -->
-            <span class="ink-muted whitespace-nowrap">知识范围</span>
-            <select v-model="category" class="select select-xs">
-              <option
-                v-for="option in knowledge.categories?.filter_options || ['全部']"
-                :key="option"
-                :value="option"
-              >
-                {{ option }}
-              </option>
-            </select>
-          </label>
-
-          <!-- ★ 联网搜索开关：**高亮 = 本轮会联网，不亮 = 不联网**。
-               放在输入区上方而不是藏在设置里——它按次计费，
-               用户必须在每次提问前都能看见当前状态。 -->
-          <WebToggle v-model="useWeb" :available="webAvailable" :disabled="isStreaming" />
-
-          <span v-if="webStatus && !webAvailable" class="text-[11px] ink-subtle">
-            在 backend/.env 里填 TAVILY_API_KEY 即可启用
-          </span>
-          <span v-else class="text-[11px] ink-subtle">
-            选定分类后检索会更聚焦（过滤下推到数据库，不是检索完再筛）
-          </span>
-        </div>
-
         <!-- 五 Agent 检索进度：只在作答过程中出现 -->
         <PipelineProgress :agents="agents" :active="isStreaming" />
 
@@ -152,11 +118,57 @@ function onOpenSource(source: SourceDoc): void {
           @ask="onSend"
         />
 
+        <!-- Perplexity 风格一体化悬浮指令框：分类、快/慢模式、联网全部收进底部工具栏，释放上方大留白 -->
         <ChatComposer
           :streaming="isStreaming"
           @send="onSend"
           @stop="chat.stopStreaming()"
-        />
+        >
+          <template #toolbar>
+            <div class="bg-base-content/[0.05] inline-flex shrink-0 gap-0.5 rounded-full p-0.5">
+              <button
+                type="button"
+                class="rounded-full px-2.5 py-0.5 text-[11px] transition-all"
+                :class="
+                  fastMode ? 'bg-base-100 font-semibold shadow-2xs' : 'ink-subtle hover:text-base-content'
+                "
+                :disabled="isStreaming"
+                title="单次混合检索直出正文，响应更快"
+                @click="fastMode = true"
+              >
+                快速
+              </button>
+              <button
+                type="button"
+                class="rounded-full px-2.5 py-0.5 text-[11px] transition-all"
+                :class="
+                  !fastMode ? 'bg-base-100 font-semibold shadow-2xs' : 'ink-subtle hover:text-base-content'
+                "
+                :disabled="isStreaming"
+                title="五 Agent 拆解 + 并行检索 + 复核"
+                @click="fastMode = false"
+              >
+                深度
+              </button>
+            </div>
+
+            <select
+              v-model="category"
+              class="select select-xs bg-base-content/[0.05] rounded-full border-0 text-[11px]"
+              title="知识检索范围"
+            >
+              <option
+                v-for="option in knowledge.categories?.filter_options || ['全部']"
+                :key="option"
+                :value="option"
+              >
+                范围：{{ option }}
+              </option>
+            </select>
+
+            <WebToggle v-model="useWeb" :available="webAvailable" :disabled="isStreaming" />
+          </template>
+        </ChatComposer>
       </div>
 
       <!-- 侧栏：桌面端常驻，移动端作为抽屉 -->

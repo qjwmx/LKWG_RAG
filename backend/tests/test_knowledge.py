@@ -353,3 +353,115 @@ def test_delete_invalidates_search_cache(client, admin_headers, sample_text):
     assert deleted.json()["code"] == 200
 
     assert corpus_version() != before, "删除后语料版本号没变 -> 被删内容仍可能从缓存返回"
+
+
+# --------------------------------------------------------------------------- 作用域去重与分批嵌入
+
+
+def test_same_file_allowed_across_different_private_users(
+    client, user_headers, other_user_headers, admin_headers, sample_text
+):
+    """不同用户上传相同内容的私有文档应各自独立入库，不跨用户去重或泄露元数据。"""
+    from pathlib import Path
+
+    from app.services import storage
+
+    payload = sample_text.encode("utf-8")
+    r_alice = upload(client, user_headers, "alice_secret.md", payload).json()
+    assert r_alice["data"]["uploaded"][0]["status"] == "success"
+    alice_doc_id = r_alice["data"]["uploaded"][0]["document_id"]
+
+    # 另一位普通用户上传完全相同的文件，不能命中 alice 的记录
+    r_bob = upload(client, other_user_headers, "bob_copy.md", payload).json()
+    assert r_bob["data"]["uploaded"][0]["status"] == "success"
+    bob_doc_id = r_bob["data"]["uploaded"][0]["document_id"]
+    assert bob_doc_id != alice_doc_id
+
+    # 管理员上传相同文件到公共库也应独立成功
+    r_admin = upload(client, admin_headers, "public_copy.md", payload).json()
+    assert r_admin["data"]["uploaded"][0]["status"] == "success"
+
+    # alice 删掉自己的副本后，bob 的原文与记录都应完好
+    bob_raw = storage.get_document(bob_doc_id)["raw_path"]
+    client.post(
+        "/api/v1/knowledge_base/delete_docs",
+        json={"document_id": alice_doc_id},
+        headers=user_headers,
+    )
+    assert storage.get_document(bob_doc_id) is not None
+    if bob_raw:
+        assert Path(bob_raw).exists()
+
+
+def test_embedding_batches_and_retries_on_429(monkeypatch):
+    """OpenAICompatibleEmbedding 应按 embedding_batch_size 分批、按 index 还原顺序并重试 429。"""
+    from types import SimpleNamespace
+
+    from app.config import settings
+    from app.services.embeddings import OpenAICompatibleEmbedding
+
+    monkeypatch.setattr(settings, "embedding_batch_size", 2)
+    monkeypatch.setattr(settings, "embedding_dim", 3)
+
+    calls: list[list[str]] = []
+    flaky_once = {"failed": False}
+
+    class FakeRateLimitError(Exception):
+        status_code = 429
+
+    class FakeEmbeddingsAPI:
+        def create(self, *, model, input):  # noqa: A002
+            calls.append(list(input))
+            if len(calls) == 1 and not flaky_once["failed"]:
+                flaky_once["failed"] = True
+                raise FakeRateLimitError("rate limited")
+            # 故意倒序返回，验证按 index 还原顺序
+            data = [
+                SimpleNamespace(index=i, embedding=[float(len(text)), float(i), 1.0])
+                for i, text in enumerate(input)
+            ]
+            data.reverse()
+            return SimpleNamespace(data=data)
+
+    provider = OpenAICompatibleEmbedding(
+        base_url="http://127.0.0.1:9999/v1",
+        api_key="test-key",
+        model="fake-embed",
+        label="fake",
+    )
+    provider._client = SimpleNamespace(embeddings=FakeEmbeddingsAPI())
+
+    texts = ["a", "bb", "ccc", "dddd", "eeeee"]
+    vectors = provider.embed_documents(texts)
+
+    # 5 条按 batch_size=2 分 3 批，第一批重试一次 -> 共 4 次请求
+    assert len(calls) == 4
+    assert [len(b) for b in calls] == [2, 2, 2, 1]
+    assert len(vectors) == 5
+    # 顺序必须与输入一一对应（第 0 维是文本长度）
+    assert [v[0] for v in vectors] == [1.0, 2.0, 3.0, 4.0, 5.0]
+
+
+def test_async_upload_returns_processing_and_completes(client, admin_headers, sample_text):
+    """async_mode=true 立即返回 processing，并由后台任务完成切分与入库。"""
+    from app.services import storage
+    from app.services.vector_store import get_chunks
+
+    response = client.post(
+        "/api/v1/knowledge_base/upload_docs",
+        files=[("files", ("异步文档.md", io.BytesIO(sample_text.encode("utf-8")), "text/markdown"))],
+        data={"category": "阵容攻略", "version": "v1.0", "title": "", "async_mode": "true"},
+        headers=admin_headers,
+    )
+    body = response.json()
+    assert body["code"] == 200
+    item = body["data"]["uploaded"][0]
+    assert item["status"] == "processing"
+    doc_id = item["document_id"]
+    assert doc_id
+
+    # TestClient 在响应返回后会同步排空 BackgroundTasks，此时文档应已完成入库
+    doc = storage.get_document(doc_id)
+    assert doc is not None
+    assert doc["status"] == "success"
+    assert len(get_chunks(doc_id)) > 0

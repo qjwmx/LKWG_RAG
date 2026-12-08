@@ -156,8 +156,8 @@ def test_different_identifiers_are_independent(monkeypatch):
 
 def test_embedding_cache_roundtrip():
     vector = [0.1, 0.2, 0.3] * 50
-    cache_store.cache_embedding("ollama:m:150", "火焰系克制什么", vector)
-    got = cache_store.get_cached_embedding("ollama:m:150", "火焰系克制什么")
+    cache_store.cache_embedding("openai:m:150", "火焰系克制什么", vector)
+    got = cache_store.get_cached_embedding("openai:m:150", "火焰系克制什么")
     assert got is not None
     # float32 往返有极小误差，用近似比较
     assert len(got) == len(vector)
@@ -171,11 +171,11 @@ def test_embedding_cache_is_keyed_by_model():
     算出的向量。维度可能不同（检索直接崩，或更糟：静默返回错结果），
     而且不报错——表现为"换模型后检索变差了"。
     """
-    cache_store.cache_embedding("ollama:modelA:8", "同一段文本", [1.0] * 8)
+    cache_store.cache_embedding("openai:modelA:8", "同一段文本", [1.0] * 8)
 
-    assert cache_store.get_cached_embedding("ollama:modelA:8", "同一段文本") is not None
-    assert cache_store.get_cached_embedding("ollama:modelB:8", "同一段文本") is None
-    assert cache_store.get_cached_embedding("openai:modelA:8", "同一段文本") is None
+    assert cache_store.get_cached_embedding("openai:modelA:8", "同一段文本") is not None
+    assert cache_store.get_cached_embedding("openai:modelB:8", "同一段文本") is None
+    assert cache_store.get_cached_embedding("hash:modelA:8", "同一段文本") is None
 
 
 def test_embedding_cache_is_keyed_by_text():

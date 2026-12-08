@@ -78,7 +78,7 @@ def _probe_embedding() -> tuple[bool, str]:
     if is_degraded():
         return True, (
             "当前使用 hash 伪嵌入：链路可跑通，但检索结果**没有语义意义**。"
-            "正式使用请把 EMBEDDING_PROVIDER 改为 ollama 或 openai。"
+            "正式使用请把 EMBEDDING_PROVIDER 改为 openai 并配置嵌入服务。"
         )
     try:
         get_provider().embed_query("健康检查")
