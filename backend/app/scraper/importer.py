@@ -71,6 +71,7 @@ CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "_scrape_ca
 SOURCE_CACHE = {
     "bwiki": "lineups.json",
     "bilibili": "lineups_bilibili.json",
+    "rocoduel": "lineups_rocoduel.json",
 }
 
 # 技能字段里的模板占位（`文件:技能图标 .png`）。与 bwiki._SKILL_NOISE_RE

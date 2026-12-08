@@ -39,6 +39,7 @@ from app.db.session import init_db
 SOURCES: dict[str, tuple[str, str, float]] = {
     "bwiki": ("BWIKI 玩家投稿（精灵阵容页）", "app.scraper.bwiki", 2.5),
     "bilibili": ("B 站专栏（阵容码配队）", "app.scraper.bilibili", 3.0),
+    "rocoduel": ("洛克对决 rocoduel.com（当赛季 PvP 阵容）", "app.scraper.rocoduel", 1.0),
 }
 
 
@@ -84,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
         help="把缓存写进数据库后退出（bwiki / bilibili / all）",
     )
     parser.add_argument("--list-sources", action="store_true", help="列出可用数据源后退出")
+    parser.add_argument("--dedupe", action="store_true", help="按内容签名对数据库阵容表去重")
+    parser.add_argument("--sync-vectors", action="store_true", help="将数据库全部阵容同步渲染进向量检索库")
     parser.add_argument("--quiet", action="store_true", help="只输出进度，不打日志")
     args = parser.parse_args(argv)
 
@@ -97,6 +100,28 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.WARNING if args.quiet else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
+
+    if args.dedupe or args.sync_vectors:
+        from app.scraper import vector_sync
+
+        init_db()
+        if args.dedupe:
+            res = vector_sync.deduplicate_lineups()
+            _print(
+                f"阵容去重完成：去重前 {res['before']} 套，删除重复 {res['removed']} 套，保留 {res['after']} 套。"
+            )
+        if args.sync_vectors:
+            res = vector_sync.sync_lineups_to_vectors()
+            if res["failed"]:
+                _print(
+                    f"[!] 向量索引同步中止：成功 {res['docs_ok']} 份文档（{res['chunks']} 切片），"
+                    f"失败原因：{res['error']}"
+                )
+                return 1
+            _print(
+                f"向量索引同步完成：{res['lineups']} 套阵容 -> {res['docs_ok']} 份文档 / {res['chunks']} 个切片。"
+            )
+        return 0
 
     if args.import_source:
         return _import(args.import_source)
