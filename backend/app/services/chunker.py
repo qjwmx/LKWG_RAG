@@ -40,6 +40,9 @@ _SEPARATORS = [
 ]
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+# CommonMark 围栏代码块：由至少 3 个连续 ` 或 ~ 开启；闭合必须使用同一种符号、
+# 长度 >= 开启长度，且行尾不能带其他字符（如语言名）。
+_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 
 
 def _build_splitter(chunk_size: int, chunk_overlap: int) -> RecursiveCharacterTextSplitter:
@@ -63,9 +66,26 @@ def _split_markdown_sections(text: str) -> list[tuple[str, str]]:
     current_path = ""
     current_lines: list[str] = []
     has_any_heading = False
+    fence_char = ""
+    fence_len = 0
 
     for line in lines:
-        match = _HEADING_RE.match(line)
+        fence_match = _FENCE_OPEN_RE.match(line)
+        if fence_match:
+            marker, info = fence_match.group(1), fence_match.group(2)
+            if not fence_char:
+                # CommonMark：反引号围栏的 info string 不能包含反引号（避免误判行内代码）
+                if marker[0] == "~" or "`" not in info:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    current_lines.append(line)
+                    continue
+            elif marker[0] == fence_char and len(marker) >= fence_len and not info.strip():
+                fence_char = ""
+                fence_len = 0
+                current_lines.append(line)
+                continue
+        match = None if fence_char else _HEADING_RE.match(line)
         if match:
             has_any_heading = True
             # 若当前缓冲里已有非标题正文，先落成一节；若只有父标题（如 # H1 紧跟 ## H2），

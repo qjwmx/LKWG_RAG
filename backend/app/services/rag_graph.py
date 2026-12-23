@@ -348,13 +348,14 @@ def dispatch_after_planner(state: RagState):
     ``fan_out_researchers``——后者会让 planner 直接连到 researcher 节点、
     带着完整 state 跑一次（没有 topic），Send 扇出永远不会发生。
     """
+    effective_q = state.get("effective_question") or state["question"]
     return [
         Send(
             "researcher",
             {
                 "unit_id": unit["unit_id"],
                 "topic": unit["topic"],
-                "question": state["question"],
+                "question": effective_q,
                 "category": state.get("category") or "全部",
                 "username": state.get("username") or "",
                 "is_admin": bool(state.get("is_admin")),
@@ -367,32 +368,8 @@ def dispatch_after_planner(state: RagState):
 # --------------------------------------------------------------------------- 节点：Researcher
 
 
-def researcher(payload: dict) -> dict:
-    """Researcher：**向量检索**知识库，产出一条带出处的 Finding。
-
-    **这个节点会被两种方式调用，入参形状不同**，必须都处理：
-
-    1. ``Send("researcher", {...})`` —— 收到的是**独立 payload**
-       （只有 unit_id/topic/question/category/username/is_admin）。
-    2. Reviewer 打回时走条件边 —— 收到的是**完整 RagState**
-       （没有 unit_id/topic，但有 evidence_gaps）。
-
-    只按第 1 种写的话，第 2 种会静默地拿空 topic 去检索，
-    得到"资料不足"然后又被 Reviewer 打回，直到撞上轮次上限。
-    """
-    writer = get_stream_writer()
-
-    # 分流：有 topic 说明是 Send 派发的；没有说明是复核回环进来的
-    topic = (payload.get("topic") or "").strip()
-    unit_id = (payload.get("unit_id") or "").strip()
-    if not topic:
-        gaps = payload.get("evidence_gaps") or []
-        topic = gaps[0] if gaps else (payload.get("question") or "")
-        unit_id = f"re{len(gaps)}" if gaps else "re0"
-        if gaps:
-            # 一次补一个缺口，避免并行补证导致事件交错难追踪
-            payload = {**payload, "evidence_gaps": gaps[1:]}
-
+def _research_single_topic(payload: dict, unit_id: str, topic: str, writer) -> tuple[list[dict], dict]:
+    """对单个研究主题执行检索与摘要，返回 ``(hits, finding)``。"""
     writer(
         {
             "type": "agent_status",
@@ -405,6 +382,8 @@ def researcher(payload: dict) -> dict:
     )
 
     hits = _retrieve_for_unit(payload, topic)
+    # 打上所属单元：Analyst 合并多单元结果时要按单元轮询，避免 u0 独占上下文。
+    hits = [dict(hit, unit_id=unit_id) for hit in hits]
 
     if not hits:
         writer(
@@ -417,16 +396,11 @@ def researcher(payload: dict) -> dict:
                 "percent": 45,
             }
         )
-        return {
-            "hits": [],
-            "findings": [
-                {
-                    "unit_id": unit_id,
-                    "topic": topic,
-                    "summary": "知识库中没有检索到相关资料。",
-                    "evidence": [],
-                }
-            ],
+        return [], {
+            "unit_id": unit_id,
+            "topic": topic,
+            "summary": "知识库中没有检索到相关资料。",
+            "evidence": [],
         }
 
     context = _render_hits(hits)
@@ -462,16 +436,51 @@ def researcher(payload: dict) -> dict:
             "percent": 45,
         }
     )
+    return hits, {
+        "unit_id": unit_id,
+        "topic": topic,
+        "summary": summary,
+        "evidence": evidence,
+    }
+
+
+def researcher(payload: dict) -> dict:
+    """Researcher：**向量检索**知识库，产出一条或多条带出处的 Finding。
+
+    **这个节点会被两种方式调用，入参形状不同**，必须都处理：
+
+    1. ``Send("researcher", {...})`` —— 收到的是**独立 payload**
+       （只有 unit_id/topic/question/category/username/is_admin）。
+    2. Reviewer 打回时走条件边 —— 收到的是**完整 RagState**
+       （没有 unit_id/topic，但有 evidence_gaps）。本轮一次性把最多
+       ``MAX_RESEARCH_UNITS`` 个缺口全部补检并清空 ``evidence_gaps``，
+       避免剩余缺口被丢弃或重复循环。
+    """
+    writer = get_stream_writer()
+
+    # 分流：有 topic 说明是 Send 派发的；没有说明是复核回环进来的
+    topic = (payload.get("topic") or "").strip()
+    unit_id = (payload.get("unit_id") or "").strip()
+    if topic:
+        hits, finding = _research_single_topic(payload, unit_id or "u0", topic, writer)
+        return {"hits": hits, "findings": [finding]}
+
+    gaps = [g.strip() for g in (payload.get("evidence_gaps") or []) if g and g.strip()]
+    if not gaps:
+        fallback = (payload.get("effective_question") or payload.get("question") or "").strip()
+        gaps = [fallback] if fallback else []
+
+    all_hits: list[dict] = []
+    all_findings: list[dict] = []
+    for idx, gap in enumerate(gaps[:MAX_RESEARCH_UNITS]):
+        h, f = _research_single_topic(payload, f"re{idx}", gap, writer)
+        all_hits.extend(h)
+        all_findings.append(f)
+
     return {
-        "hits": hits,
-        "findings": [
-            {
-                "unit_id": unit_id,
-                "topic": topic,
-                "summary": summary,
-                "evidence": evidence,
-            }
-        ],
+        "hits": all_hits,
+        "findings": all_findings,
+        "evidence_gaps": [],
     }
 
 
@@ -495,13 +504,14 @@ def _retrieve_for_unit(payload: dict, topic: str) -> list[dict]:
 
 
 def _render_hits(hits: list[dict]) -> str:
+    # 不再把分数写进提示词：它的尺度随是否精排而变（余弦 / rerank），
+    # 写成"相似度得分"会误导模型自行判断可信度。列表顺序即相关性排序。
     blocks = []
     for index, hit in enumerate(hits, start=1):
         blocks.append(
             f"[{index}] 标题：{hit['title']}\n"
-            f"分类：{hit['category']} | 版本：{hit['version']} | "
-            f"相似度得分：{hit['score']:.4f}\n"
-            f"内容：{hit['content'][:600]}"
+            f"分类：{hit['category']} | 版本：{hit['version']} | 检索排名：{index}\n"
+            f"内容：{hit['content'][:1200]}"
         )
     return "\n\n".join(blocks)
 
@@ -527,13 +537,25 @@ def analyst(state: RagState) -> dict:
 
     # 去重在这里做而不是在 Researcher 里：并行的多个单元很可能命中同一份文档，
     # 各自去重解决不了跨单元的重复，只有归约后才能看到全集。
-    references = _build_references(hits)
-    context = _build_context(hits)
+    references, context = _build_evidence(hits)
+
+    # 按 topic 保留最新一次发现，且已由补证单元（re*）检索过的 topic 不再重复报缺口，
+    # 避免旧的"资料不足"发现残留导致重复补证。
+    latest_by_topic: dict[str, dict] = {}
+    retried_topics: set[str] = set()
+    for finding in findings:
+        topic = (finding.get("topic") or "").strip()
+        if not topic:
+            continue
+        latest_by_topic[topic] = finding
+        if str(finding.get("unit_id") or "").startswith("re"):
+            retried_topics.add(topic)
 
     gaps = [
-        finding["topic"]
-        for finding in findings
-        if not finding.get("evidence") or "资料不足" in (finding.get("summary") or "")
+        topic
+        for topic, finding in latest_by_topic.items()
+        if topic not in retried_topics
+        and (not finding.get("evidence") or "资料不足" in (finding.get("summary") or ""))
     ]
 
     writer(
@@ -556,32 +578,94 @@ def analyst(state: RagState) -> dict:
     }
 
 
-def _build_context(hits: list[dict]) -> str:
-    """用邻域窗口扩展（Small-to-Big）拼接上下文，保留前后相邻切片以防跨段截断。"""
-    selected = hits[: settings.max_reference_documents]
+def _merge_hits(hits: list[dict]) -> list[dict]:
+    """合并并行 Researcher 的检索结果：按切片去重 + 按研究单元轮询交错。
+
+    ``hits`` 是 ``operator.add`` 按单元顺序拼起来的：直接取前 N 条的话，
+    u0 自己的 top_k 就占满了，u1/u2 的证据进不了 Writer，Planner 等于白拆；
+    而且不同子问题常命中同一切片，会在上下文里重复出现。
+
+    每个单元内部保持检索给出的顺序（即混合检索 / 精排后的排名），
+    **不按 score 重排**——score 的尺度可能是余弦也可能是 rerank，不可比。
+    """
+    groups: dict[str, list[dict]] = {}
+    for hit in hits:
+        groups.setdefault(str(hit.get("unit_id") or ""), []).append(hit)
+
+    merged: list[dict] = []
+    seen: set[tuple[str, int]] = set()
+    queues = list(groups.values())
+    depth = max((len(q) for q in queues), default=0)
+    for i in range(depth):
+        for queue in queues:
+            if i >= len(queue):
+                continue
+            hit = queue[i]
+            key = (str(hit.get("document_id") or ""), int(hit.get("chunk_index") or 0))
+            if not key[0] or key in seen:
+                continue
+            seen.add(key)
+            merged.append(hit)
+    return merged
+
+
+def _select_hits(hits: list[dict]) -> list[dict]:
+    """从合并结果里选出送给 Writer 的切片。
+
+    约束：最多 ``max_context_chunks`` 片、来自最多 ``max_reference_documents`` 份文档。
+    这样上下文里的每一片都能在引用列表里找到对应文档，编号不会对不上。
+    """
+    max_chunks = max(1, int(settings.max_context_chunks))
+    max_docs = max(1, int(settings.max_reference_documents))
+    selected: list[dict] = []
+    docs: set[str] = set()
+    for hit in _merge_hits(hits):
+        doc_id = hit["document_id"]
+        if doc_id not in docs and len(docs) >= max_docs:
+            continue
+        docs.add(doc_id)
+        selected.append(hit)
+        if len(selected) >= max_chunks:
+            break
+    return selected
+
+
+def _build_evidence(hits: list[dict]) -> tuple[list[dict], str]:
+    """从同一份选中切片生成 ``(references, context)``，保证两边编号一致。"""
+    selected = _select_hits(hits)
+    references = _build_references(selected)
+    return references, _build_context(selected, references)
+
+
+def _build_context(selected: list[dict], references: list[dict]) -> str:
+    """用邻域窗口扩展（Small-to-Big）拼接上下文。
+
+    块编号 ``[n]`` 对应引用列表里的第 n 份文档；同一文档的多个切片共用一个编号。
+    """
+    doc_no = {ref["document_id"]: i for i, ref in enumerate(references, start=1)}
     expanded = vector_store.expand_hits_with_neighbors(selected, window=1, max_chars=1200)
     blocks = []
-    for index, hit in enumerate(expanded, start=1):
+    for hit in expanded:
         body = hit.get("expanded_content") or hit.get("content") or ""
         blocks.append(
-            f"[{index}] 标题：{hit['title']}\n"
-            f"分类：{hit['category']} | 版本：{hit['version']} | "
-            f"相似度得分：{hit['score']:.4f}\n"
-            f"内容：{body[:1200]}"
+            f"[{doc_no.get(hit['document_id'], '?')}] 标题：{hit['title']}（片段 #{hit.get('chunk_index', 0)}）\n"
+            f"分类：{hit['category']} | 版本：{hit['version']}\n"
+            f"内容：{body}"
         )
     return "\n\n".join(blocks)
 
 
-def _build_references(hits: list[dict]) -> list[dict]:
-    """按 document_id 去重，保留最高分的那条。
+def _build_references(selected: list[dict]) -> list[dict]:
+    """按 document_id 去重，保留该文档**排名最靠前**的切片。
+
+    输入已经是按相关性排好序的列表（见 ``_merge_hits``），这里不再按 score 重排。
 
     ``chunk_index`` 与 ``snippet`` 是前端"点开引用 → 高亮原文片段"的数据基础：
     chunk_index 用于定位，snippet 用于在卡片上直接预览。
     """
-    ordered = sorted(hits, key=lambda hit: -float(hit.get("score") or 0.0))
     references: list[dict] = []
     seen: set[str] = set()
-    for hit in ordered:
+    for hit in selected:
         document_id = hit.get("document_id")
         if not document_id or document_id in seen:
             continue
@@ -629,6 +713,10 @@ def generate(state: RagState) -> dict:
     """
     writer = get_stream_writer()
     revision = state.get("revision_count") or 0
+    if revision > 0:
+        # 重写开始**之前**通知前端清空上一版已流出的正文，
+        # 否则第二版 delta 会直接追加在第一版后面。
+        writer({"type": "reset"})
     writer(
         {
             "type": "agent_status",
@@ -743,12 +831,15 @@ def reviewer(state: RagState) -> dict:
     review_messages: list[tuple[str, str]] = [("system", SYSTEM_PROMPT)]
     if state.get("web_results"):
         review_messages.append(("system", web_search.WEB_GUARD))
+    # Reviewer 必须核对**原文切片（context）**而不是 Researcher 的 LLM 摘要（analysis），
+    # 否则摘要本身带幻觉时 Reviewer 无法察觉。
+    evidence_block = (state.get("context") or "").strip() or (state.get("analysis") or "（无）")
     review_messages.append(
         (
             "human",
             f"用户问题：{state['question']}\n\n"
             f"## 回答\n{answer[:4000]}\n\n"
-            f"## 可用证据\n{state.get('analysis') or '（无）'}\n\n"
+            f"## 可用原文证据\n{evidence_block[:6000]}\n\n"
             + (
                 f"## 结构化图鉴与克制数据\n{state.get('domain_context')}\n\n"
                 if state.get("domain_context")
@@ -951,6 +1042,10 @@ _ANAPHORA_CUES = (
     "怕什么",
     "怕哪",
 )
+# 这些词含"他"但不是指代上一轮主体，检测前先剔除，避免误触发改写
+_NON_ANAPHORA_WORDS = ("其他", "其它", "他人")
+# 省略主语的短追问特征（如"那水系呢？""冰系呢""配招呢"）
+_SHORT_FOLLOWUP_MAX_LEN = 16
 
 
 def _needs_contextualize(question: str) -> bool:
@@ -958,7 +1053,31 @@ def _needs_contextualize(question: str) -> bool:
     q = (question or "").strip()
     if not q:
         return False
-    return any(cue in q for cue in _ANAPHORA_CUES)
+    cleaned = q
+    for word in _NON_ANAPHORA_WORDS:
+        cleaned = cleaned.replace(word, "")
+    if any(cue in cleaned for cue in _ANAPHORA_CUES):
+        return True
+    if len(q) <= _SHORT_FOLLOWUP_MAX_LEN:
+        if q.startswith("那") or q.endswith(("呢", "呢？", "呢?")):
+            return True
+    return False
+
+
+_HISTORY_STRIP_MARKERS = ("\n\n### 引用文档", "\n\n### 网络来源（未经验证）")
+_HISTORY_ANSWER_MAX_CHARS = 1200
+
+
+def _strip_history_answer(answer: str, max_chars: int = _HISTORY_ANSWER_MAX_CHARS) -> str:
+    """清理回灌给 Writer 的历史回答：剥掉引用列表段落并限制长度，省 token 且防串引旧文档。"""
+    text = (answer or "").strip()
+    for marker in _HISTORY_STRIP_MARKERS:
+        pos = text.find(marker)
+        if pos != -1:
+            text = text[:pos].rstrip()
+    if max_chars > 0 and len(text) > max_chars:
+        text = text[:max_chars].rstrip() + "…"
+    return text
 
 
 def _contextualize_query(question: str, logs: list[dict]) -> str:
@@ -1030,8 +1149,7 @@ def fast_retrieve(state: RagState) -> dict:
         if (state.get("precheck_count") or 0) > 0
         else []
     )
-    references = _build_references(hits)
-    context = _build_context(hits)
+    references, context = _build_evidence(hits)
 
     has_any = bool(references or state.get("web_results") or state.get("domain_context"))
     writer(
@@ -1094,7 +1212,7 @@ def retrieve(state: RagState) -> dict:
     messages: list[Any] = []
     for log in logs:
         messages.append(HumanMessage(content=log["question"]))
-        messages.append(AIMessage(content=log["answer"]))
+        messages.append(AIMessage(content=_strip_history_answer(log.get("answer") or "")))
 
     available = vector_store.count_searchable(
         category=state.get("category") or "全部",

@@ -101,6 +101,37 @@ def _parse_docx(file_bytes: bytes) -> str:
     return "\n".join(parts)
 
 
+def _looks_like_header(row: list[str]) -> bool:
+    """判断首行是否像表头：至少包含一个非纯数字的非空单元格。"""
+    non_empty = [c for c in row if c]
+    if not non_empty:
+        return False
+    return any(not c.replace(".", "", 1).replace("-", "", 1).isdigit() for c in non_empty)
+
+
+def _format_table_rows(rows: list[list[str]]) -> list[str]:
+    """把二维表格渲染为自包含行文本，避免切分后靠后切片丢失表头。
+
+    当存在表头且行数 >= 2 时，每行转为 ``列名: 值 | 列名2: 值2``，
+    无论 chunker 在哪一行切分，每个切片都能独立理解各列含义。
+    """
+    if len(rows) < 2 or not _looks_like_header(rows[0]):
+        return [" | ".join(r) for r in rows]
+
+    headers = rows[0]
+    lines: list[str] = []
+    for row in rows[1:]:
+        pairs: list[str] = []
+        for idx, val in enumerate(row):
+            if not val:
+                continue
+            col = headers[idx] if idx < len(headers) and headers[idx] else ""
+            pairs.append(f"{col}: {val}" if col else val)
+        if pairs:
+            lines.append(" | ".join(pairs))
+    return lines or [" | ".join(headers)]
+
+
 def _parse_excel(file_bytes: bytes) -> str:
     try:
         import openpyxl
@@ -114,13 +145,13 @@ def _parse_excel(file_bytes: bytes) -> str:
 
     sheets: list[str] = []
     for sheet in workbook.worksheets:
-        lines: list[str] = []
+        rows: list[list[str]] = []
         for row in sheet.iter_rows(values_only=True):
             values = ["" if v is None else str(v).strip() for v in row]
             if any(values):
-                lines.append(" | ".join(values))
-        if lines:
-            sheets.append(f"工作表：{sheet.title}\n" + "\n".join(lines))
+                rows.append(values)
+        if rows:
+            sheets.append(f"## 工作表：{sheet.title}\n" + "\n".join(_format_table_rows(rows)))
     return "\n\n".join(sheets)
 
 
@@ -136,19 +167,34 @@ def _parse_csv(file_bytes: bytes) -> str:
         raise ParseError("CSV 文件编码无法识别，建议转为 UTF-8 后再上传。")
 
     reader = csv.reader(io.StringIO(text))
-    lines: list[str] = []
+    rows: list[list[str]] = []
     for row in reader:
         values = [cell.strip() for cell in row]
         if any(values):
-            lines.append(" | ".join(values))
-    return "\n".join(lines)
+            rows.append(values)
+    return "\n".join(_format_table_rows(rows))
 
 
 def normalize_text(text: str) -> str:
-    """BOM 剥离、行尾归一、去空行、去行首尾空白。
+    """BOM 剥离、行尾归一、去行尾空白、连续空行压成一个。
 
     **不去 Markdown 语法**（见模块 docstring）。
+
+    两个刻意的选择：
+    - **保留单个空行**：空行是段落边界，chunker 的最高优先级分隔符就是 ``"\\n\\n"``。
+      全删掉的话段落信息丢失，切分只能退化到按单行 / 句号切。
+    - **只去行尾空白、保留行首缩进**：Markdown 嵌套列表与代码块靠缩进表达结构。
     """
     clean = text.replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n")
-    lines = [line.strip() for line in clean.split("\n")]
-    return "\n".join(line for line in lines if line)
+    out: list[str] = []
+    blank_pending = False
+    for raw in clean.split("\n"):
+        line = raw.rstrip()
+        if not line.strip():
+            blank_pending = bool(out)
+            continue
+        if blank_pending:
+            out.append("")
+            blank_pending = False
+        out.append(line)
+    return "\n".join(out)

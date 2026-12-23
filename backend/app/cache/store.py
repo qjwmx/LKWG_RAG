@@ -365,6 +365,7 @@ def _search_key(
     include_all: bool,
     top_k: int,
     version: str,
+    doc_version: str = "",
 ) -> str:
     """检索缓存的键。
 
@@ -386,6 +387,9 @@ def _search_key(
         f"{requester}|{'all' if include_all else 'self'}".encode("utf-8")
     ).hexdigest()[:24]
     q = hashlib.sha256((query or "").encode("utf-8")).hexdigest()
+    ver_tag = (doc_version or "").strip()
+    if ver_tag and ver_tag != "全部":
+        return _key("search", version, who, category or "全部", f"v:{ver_tag}", str(int(top_k)), q)
     return _key("search", version, who, category or "全部", str(int(top_k)), q)
 
 
@@ -395,11 +399,15 @@ def get_cached_search(
     requester: str,
     include_all: bool,
     top_k: int,
+    *,
+    doc_version: str = "",
 ) -> list[dict] | None:
     """取缓存的检索结果。未命中返回 ``None``。"""
     if not query:
         return None
-    key = _search_key(query, category, requester, include_all, top_k, corpus_version())
+    key = _search_key(
+        query, category, requester, include_all, top_k, corpus_version(), doc_version=doc_version
+    )
 
     cached = _search_cache.get(key)
     if cached is not None:
@@ -425,6 +433,8 @@ def cache_search(
     include_all: bool,
     top_k: int,
     hits: list[dict],
+    *,
+    doc_version: str = "",
 ) -> None:
     """写入检索结果缓存。
 
@@ -435,7 +445,9 @@ def cache_search(
     if not query:
         return
     ttl = max(1, int(settings.search_cache_ttl))
-    key = _search_key(query, category, requester, include_all, top_k, corpus_version())
+    key = _search_key(
+        query, category, requester, include_all, top_k, corpus_version(), doc_version=doc_version
+    )
 
     try:
         payload = json.dumps(hits, ensure_ascii=False).encode("utf-8")

@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # 单次嵌入请求的最大文本条数。云端兼容端点大多有单批上限（如阿里云百炼 10~25、
     # 硅基流动 32~64），不分批时上传大文档会直接触发 400。
     embedding_batch_size: int = 16
+    # 非对称嵌入模型的查询侧前缀（如 BGE 中文："为这个句子生成表示以用于检索相关文章："，
+    # E5："query: "）。留空表示查询与文档使用相同编码方式。
+    embedding_query_prefix: str = ""
 
     # ------------------------------------------------------------------ 混合检索与精排（可选）
     # 开启后将稠密向量检索与 BM25 词法检索按 RRF 融合，提升专有名词（精灵名/技能名/血脉）召回。
@@ -75,6 +78,22 @@ class Settings(BaseSettings):
     rerank_api_key: str = ""
     rerank_model: str = ""
     rerank_timeout: float = 8.0
+
+    # ------------------------------------------------------------------ 相关性阈值
+    # 没有阈值时，只要库里有切片就永远返回 top_k 条（哪怕毫不相关），
+    # "资料不足"分支形同虚设，无关材料被当成参考资料喂给模型 → 幻觉。
+    #
+    # 候选满足以下**任一**条件才保留：
+    # - 稠密余弦 >= retrieval_min_dense_score（按真实语义嵌入标定；
+    #   hash 伪嵌入没有语义，自动跳过该阈值）；
+    # - 查询词项覆盖率 >= retrieval_min_lexical_coverage（专有名词精确命中兜底）。
+    # 配置了 Reranker 时，再按 retrieval_min_rerank_score 过滤（各家分数尺度不同，默认 0 = 关闭）。
+    retrieval_min_dense_score: float = 0.25
+    retrieval_min_lexical_coverage: float = 0.5
+    retrieval_min_rerank_score: float = 0.0
+    # 多样性 / 近重复过滤：稠密余弦 >= 此值的候选切片视为近重复，跳过以腾出名额给不同信息。
+    # hash 伪嵌入无语义自动关闭；设为 0 表示仅做精确正文去重。
+    retrieval_dedup_similarity: float = 0.96
 
     # ------------------------------------------------------------------ CORS
     # 逗号分隔的允许来源，默认 "*" 保持开箱即用；对外部署请收紧为实际前端域名。
@@ -183,6 +202,9 @@ class Settings(BaseSettings):
     # 短于这个长度就不切分——切了反而把完整语义打碎
     min_chunk_length: int = 800
     max_reference_documents: int = 4
+    # 送给 Writer 的切片上限（多研究单元合并、去重后再截断）。
+    # 每个切片邻域扩展后最长约 1200 字，6 片约 7k 字。
+    max_context_chunks: int = 6
     # 生成温度。RAG 场景要的是忠实于材料，不是发挥，所以压低。
     llm_temperature: float = 0.2
     # LangSmith 追踪（可选）。留空则不启用。

@@ -26,8 +26,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
+import re
 import threading
 from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
@@ -120,16 +122,17 @@ class _CorpusIndex:
     def size(self) -> int:
         return len(self.keys)
 
-    def bm25_scores(self, query: str) -> np.ndarray:
+    def _bm25_and_coverage(self, query: str) -> tuple[np.ndarray, np.ndarray]:
+        """一次分词 + 一次倒排遍历，同时计算 BM25 分数与查询词项覆盖率。"""
         scores = np.zeros(self.size, dtype=np.float32)
+        coverage = np.zeros(self.size, dtype=np.float32)
         if self.size == 0 or self.avgdl <= 0:
-            return scores
-        q_tokens = _bm25_tokens(query)
+            return scores, coverage
+        q_tokens = set(_bm25_tokens(query))
         if not q_tokens:
-            return scores
+            return scores, coverage
         n_docs = self.size
-        # 查询词去重，避免超长重复词扭曲打分
-        for token in set(q_tokens):
+        for token in q_tokens:
             posting = self.postings.get(token)
             if not posting:
                 continue
@@ -139,11 +142,24 @@ class _CorpusIndex:
                 dl = float(self.doc_lens[doc_idx])
                 denom = tf + _BM25_K1 * (1.0 - _BM25_B + _BM25_B * dl / self.avgdl)
                 scores[doc_idx] += idf * (tf * (_BM25_K1 + 1.0)) / denom
-        return scores
+                coverage[doc_idx] += 1.0
+        coverage /= float(len(q_tokens))
+        return scores, coverage
+
+    def bm25_scores(self, query: str) -> np.ndarray:
+        return self._bm25_and_coverage(query)[0]
+
+    def query_coverage(self, query: str) -> np.ndarray:
+        """每个切片覆盖了多少比例的（去重后）查询词项，取值 [0, 1]。
+
+        用作词法侧的相关性门槛：BM25 分数没有绝对尺度，且中文 2-gram 下
+        "精灵""技能"这类高频词几乎人人都中，不能拿 bm25>0 当相关。
+        """
+        return self._bm25_and_coverage(query)[1]
 
 
 _index_lock = threading.RLock()
-_index_cache: OrderedDict[tuple[int, int, str, str, str], _CorpusIndex] = OrderedDict()
+_index_cache: OrderedDict[tuple[int, int, str, str, str, str], _CorpusIndex] = OrderedDict()
 
 
 def clear_index_cache() -> None:
@@ -153,14 +169,17 @@ def clear_index_cache() -> None:
 
 
 def _load_corpus_index(
-    category: str, requester: str, include_all: bool
+    category: str, requester: str, include_all: bool, version: str = ""
 ) -> _CorpusIndex:
-    """按 (engine_id, local_epoch, corpus_version, category, visibility) 取或建内存索引。"""
+    """按 (engine_id, local_epoch, corpus_version, category, version, visibility) 取或建内存索引。"""
     vis_key = "ALL" if include_all else f"U:{requester or ''}"
     cat_key = category or "全部"
+    ver_filter = (version or "").strip()
+    if ver_filter == "全部":
+        ver_filter = ""
     ver = corpus_version()
     epoch = local_epoch()
-    cache_key = (id(get_engine()), epoch, ver, cat_key, vis_key)
+    cache_key = (id(get_engine()), epoch, ver, cat_key, ver_filter, vis_key)
 
     with _index_lock:
         cached = _index_cache.get(cache_key)
@@ -181,6 +200,8 @@ def _load_corpus_index(
     )
     if cat_key != "全部":
         stmt = stmt.where(DocumentRecord.category == cat_key)
+    if ver_filter:
+        stmt = stmt.where(DocumentRecord.version == ver_filter)
 
     visibility = _visibility_clause(requester, include_all)
     if visibility is not None:
@@ -207,7 +228,12 @@ def _load_corpus_index(
 
         tokens = _bm25_tokens(content)
         doc_lens_list.append(len(tokens))
-        for tok, tf in Counter(tokens).items():
+        counts = Counter(tokens)
+        # 补充汉字单字倒排：不改变 doc_lens 和多字 2-gram，使"火""水""冰"等单字查询也能命中 BM25
+        for ch, tf in Counter(c for c in content.lower() if "\u4e00" <= c <= "\u9fff").items():
+            if ch not in counts:
+                counts[ch] = tf
+        for tok, tf in counts.items():
             postings_map[tok].append((doc_idx, tf))
 
     if vectors:
@@ -269,7 +295,11 @@ def _rerank_candidates(
     """
     url = (settings.rerank_api_url or "").strip()
     model = (settings.rerank_model or "").strip()
-    if not url or not model or len(candidate_indices) <= 1:
+    if not url or not model or not candidate_indices:
+        return candidate_indices[:top_k], {}
+    # 仅 1 条候选时无需排序；但如果配置了精排相关性门槛，仍需调用精排获取打分，
+    # 否则单条低质量候选会绕过 retrieval_min_rerank_score 直接放行。
+    if len(candidate_indices) == 1 and float(settings.retrieval_min_rerank_score or 0.0) <= 0:
         return candidate_indices[:top_k], {}
 
     api_key = (settings.rerank_api_key or settings.embedding_api_key or settings.llm_api_key or "").strip()
@@ -311,12 +341,16 @@ def _rerank_candidates(
 def _embedding_model_label() -> str:
     """缓存键里的模型标识。
 
-    必须包含 provider 与模型名：``hash`` 伪嵌入与真实嵌入
-    对同一文本会给出**完全不同**的向量。只用文本做键的话，切换 provider
-    后会命中另一个 provider 的向量，检索结果变得莫名其妙且不报错。
+    必须包含 provider、模型名与查询前缀：``hash`` 伪嵌入与真实嵌入、
+    以及不同查询前缀对同一文本会给出**完全不同**的向量。
     """
     kind = (settings.embedding_provider or "openai").strip().lower()
-    return f"{kind}:{settings.embedding_model}:{settings.embedding_dim}"
+    base = f"{kind}:{settings.embedding_model}:{settings.embedding_dim}"
+    prefix = settings.embedding_query_prefix or ""
+    if prefix:
+        tag = hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:8]
+        return f"{base}:qp={tag}"
+    return base
 
 
 def _embed_query_cached(query: str) -> np.ndarray:
@@ -342,6 +376,14 @@ def _embed_query_cached(query: str) -> np.ndarray:
     return np.asarray(vector, dtype=np.float32)
 
 
+def _effective_min_dense_score() -> float:
+    """稠密余弦门槛。hash 伪嵌入没有语义，余弦值不可比，此时不启用。"""
+    kind = (settings.embedding_provider or "openai").strip().lower()
+    if kind == "hash":
+        return float("-inf")
+    return float(settings.retrieval_min_dense_score)
+
+
 def _visibility_clause(requester: str, include_all: bool):
     """可见范围条件。
 
@@ -357,12 +399,49 @@ def _visibility_clause(requester: str, include_all: bool):
     )
 
 
+def _effective_dedup_similarity() -> float:
+    """近重复向量相似度门槛。hash 伪嵌入无语义，自动关闭（仅做精确正文去重）。"""
+    kind = (settings.embedding_provider or "openai").strip().lower()
+    if kind == "hash":
+        return 0.0
+    return float(settings.retrieval_dedup_similarity or 0.0)
+
+
+def _dedup_near_duplicates(
+    candidates: list[int],
+    index: _CorpusIndex,
+    limit: int,
+) -> list[int]:
+    """多样性控制：跳过正文完全重复或稠密余弦 >= 门槛的近重复切片。"""
+    if len(candidates) <= 1 or limit <= 0:
+        return candidates[:limit]
+    sim_threshold = _effective_dedup_similarity()
+    kept: list[int] = []
+    seen_bodies: set[str] = set()
+    for doc_idx in candidates:
+        body = _split_prefix(index.contents[doc_idx])[1]
+        if body and body in seen_bodies:
+            continue
+        if sim_threshold > 0 and kept:
+            vec = index.norm_matrix[doc_idx]
+            prev_vecs = index.norm_matrix[kept]
+            if float(np.max(prev_vecs @ vec)) >= sim_threshold:
+                continue
+        if body:
+            seen_bodies.add(body)
+        kept.append(doc_idx)
+        if len(kept) >= limit:
+            break
+    return kept
+
+
 def search(
     query: str,
     category: str = "全部",
     requester: str = "",
     include_all: bool = False,
     top_k: int = 4,
+    version: str = "",
 ) -> list[SearchHit]:
     """检索相关切片。
 
@@ -370,7 +449,7 @@ def search(
     file_name, owner, scope}, ...]``，按相关性降序。
     """
     try:
-        return _search_cached(query, category, requester, include_all, top_k)
+        return _search_cached(query, category, requester, include_all, top_k, version=version)
     except EmbeddingError:
         raise
     except Exception:  # noqa: BLE001
@@ -386,6 +465,8 @@ def _search_cached(
     requester: str,
     include_all: bool,
     top_k: int,
+    *,
+    version: str = "",
 ) -> list[SearchHit]:
     """带缓存的检索。
 
@@ -396,13 +477,21 @@ def _search_cached(
     **只缓存成功的结果**：``_search`` 抛异常时不写缓存，否则一次偶发的
     嵌入服务抖动会把"空结果"固化下来，表现为"这个问题永远搜不到"。
     """
-    cached = get_cached_search(query, category, requester, include_all, top_k)
+    cached = get_cached_search(
+        query, category, requester, include_all, top_k, doc_version=version
+    )
     if cached is not None:
         return [SearchHit(**hit) for hit in cached]
 
-    hits = _search(query, category, requester, include_all, top_k)
+    hits = _search(query, category, requester, include_all, top_k, version=version)
     cache_search(
-        query, category, requester, include_all, top_k, [dict(hit) for hit in hits]
+        query,
+        category,
+        requester,
+        include_all,
+        top_k,
+        [dict(hit) for hit in hits],
+        doc_version=version,
     )
     return hits
 
@@ -413,6 +502,8 @@ def _search(
     requester: str,
     include_all: bool,
     top_k: int,
+    *,
+    version: str = "",
 ) -> list[SearchHit]:
     if top_k <= 0:
         return []
@@ -423,7 +514,7 @@ def _search(
         return []
     q_unit = query_vector / query_norm
 
-    index = _load_corpus_index(category, requester, include_all)
+    index = _load_corpus_index(category, requester, include_all, version=version)
     if index.size == 0:
         return []
 
@@ -433,31 +524,43 @@ def _search(
     dense_top = _top_indices(dense_scores, pool_size)
 
     # 2. 混合检索：BM25 词法打分 + RRF 融合
+    bm25 = np.zeros(index.size, dtype=np.float32)
+    coverage = np.zeros(index.size, dtype=np.float32)
+    rrf: dict[int, float] = {}
+    for rank, doc_idx in enumerate(dense_top, start=1):
+        rrf[doc_idx] = 1.0 / (_RRF_K + rank)
     if settings.hybrid_search_enabled:
-        bm25 = index.bm25_scores(query)
+        bm25, coverage = index._bm25_and_coverage(query)
         bm25_top = [i for i in _top_indices(bm25, pool_size) if bm25[i] > 0.0]
-        if bm25_top:
-            rrf: dict[int, float] = {}
-            for rank, doc_idx in enumerate(dense_top, start=1):
-                rrf[doc_idx] = rrf.get(doc_idx, 0.0) + 1.0 / (_RRF_K + rank)
-            for rank, doc_idx in enumerate(bm25_top, start=1):
-                rrf[doc_idx] = rrf.get(doc_idx, 0.0) + 1.0 / (_RRF_K + rank)
-            candidates = sorted(
-                rrf.keys(),
-                key=lambda i: (-rrf[i], -float(dense_scores[i])),
-            )
-        else:
-            candidates = dense_top
-    else:
-        candidates = dense_top
+        for rank, doc_idx in enumerate(bm25_top, start=1):
+            rrf[doc_idx] = rrf.get(doc_idx, 0.0) + 1.0 / (_RRF_K + rank)
+    candidates = sorted(rrf.keys(), key=lambda i: (-rrf[i], -float(dense_scores[i])))
 
-    # 3. 可选精排（未配置时直接截断前 top_k）
-    rerank_pool = candidates[: max(top_k * 3, 12)]
+    # 3. 相关性门槛：稠密与词法都很弱的候选直接丢弃，宁可返回空让下游走"资料不足"，
+    #    也不能把毫不相关的切片当成参考资料（见 config.retrieval_min_dense_score）。
+    min_dense = _effective_min_dense_score()
+    min_cov = float(settings.retrieval_min_lexical_coverage)
+    candidates = [
+        i
+        for i in candidates
+        if float(dense_scores[i]) >= min_dense or (min_cov > 0 and float(coverage[i]) >= min_cov)
+    ]
+    if not candidates:
+        return []
+
+    # 4. 多样性过滤（去精确重复与近重复）+ 可选精排
+    rerank_pool = _dedup_near_duplicates(candidates, index, max(top_k * 3, 12))
     final_indices, rerank_scores = _rerank_candidates(query, rerank_pool, index, top_k)
+    if rerank_scores and settings.retrieval_min_rerank_score > 0:
+        final_indices = [
+            i
+            for i in final_indices
+            if rerank_scores.get(i, 0.0) >= settings.retrieval_min_rerank_score
+        ]
     if not final_indices:
         return []
 
-    # 4. 两阶段回表：只查询胜出的 <= top_k 份文档元数据
+    # 5. 两阶段回表：只查询胜出的 <= top_k 份文档元数据
     doc_ids = list({index.keys[i][0] for i in final_indices})
     with transaction() as session:
         doc_rows = (
@@ -482,13 +585,22 @@ def _search(
         meta = doc_meta.get(doc_id)
         if meta is None:
             continue
-        score = rerank_scores.get(doc_idx, float(dense_scores[doc_idx]))
+        rerank_score = rerank_scores.get(doc_idx)
+        dense_score = float(dense_scores[doc_idx])
         hits.append(
             SearchHit(
                 document_id=doc_id,
                 chunk_index=chunk_idx,
                 content=index.contents[doc_idx],
-                score=round(float(score), 4),
+                # 列表顺序（rank）才是最终相关性排序；下游**不要**再按 score 重排。
+                # score 仅作展示：有精排时为 rerank 分，否则为稠密余弦。
+                rank=len(hits) + 1,
+                score=round(float(rerank_score if rerank_score is not None else dense_score), 4),
+                dense_score=round(dense_score, 4),
+                bm25_score=round(float(bm25[doc_idx]), 4),
+                lexical_coverage=round(float(coverage[doc_idx]), 4),
+                rrf_score=round(float(rrf.get(doc_idx, 0.0)), 6),
+                rerank_score=None if rerank_score is None else round(float(rerank_score), 4),
                 title=meta.title or meta.file_name or "未命名文档",
                 category=meta.category or "未分类",
                 version=meta.version or "未填写",
@@ -504,6 +616,7 @@ def count_searchable(
     category: str = "全部",
     requester: str = "",
     include_all: bool = False,
+    version: str = "",
 ) -> int:
     """数一下当前可见范围内有多少**可检索**的切片。
 
@@ -516,7 +629,7 @@ def count_searchable(
     "资料不足"却不知道为什么。
     """
     try:
-        return _count_searchable(category, requester, include_all)
+        return _count_searchable(category, requester, include_all, version=version)
     except Exception:  # noqa: BLE001 - 预检失败不该让问答挂掉
         if not VECTOR_FAIL_OPEN:
             raise
@@ -526,7 +639,9 @@ def count_searchable(
         return 1
 
 
-def _count_searchable(category: str, requester: str, include_all: bool) -> int:
+def _count_searchable(
+    category: str, requester: str, include_all: bool, *, version: str = ""
+) -> int:
     from sqlalchemy import func
 
     stmt = (
@@ -537,6 +652,9 @@ def _count_searchable(category: str, requester: str, include_all: bool) -> int:
     )
     if category and category != "全部":
         stmt = stmt.where(DocumentRecord.category == category)
+    ver_filter = (version or "").strip()
+    if ver_filter and ver_filter != "全部":
+        stmt = stmt.where(DocumentRecord.version == ver_filter)
 
     visibility = _visibility_clause(requester, include_all)
     if visibility is not None:
@@ -661,6 +779,14 @@ def expand_hits_with_neighbors(
         (r.document_id, int(r.chunk_index)): (r.content or "") for r in rows
     }
 
+    # 记录同文档已经入选的切片下标：相邻切片同时命中时，不再把对方重复拼进自己的邻域，
+    # 避免 chunk #0 与 chunk #1 互相扩展把同一段原文塞给 LLM 两遍。
+    selected_by_doc: dict[str, set[int]] = defaultdict(set)
+    for hit in hits:
+        doc_id = hit.get("document_id")
+        if doc_id:
+            selected_by_doc[doc_id].add(int(hit.get("chunk_index", 0)))
+
     expanded: list[dict] = []
     for hit in hits:
         item = dict(hit)
@@ -671,12 +797,167 @@ def expand_hits_with_neighbors(
             expanded.append(item)
             continue
 
-        pieces: list[str] = []
-        for offset in range(-window, window + 1):
-            neighbor = chunk_map.get((doc_id, idx + offset))
-            if neighbor:
-                pieces.append(neighbor.strip())
-        merged = "\n".join(pieces) if pieces else (hit.get("content") or "")
-        item["expanded_content"] = merged[:max_chars]
+        selected_indices = selected_by_doc[doc_id]
+        hit_text = chunk_map.get((doc_id, idx)) or hit.get("content") or ""
+        prevs: list[str] = []
+        for o in range(1, window + 1):
+            if (idx - o) in selected_indices:
+                break
+            prevs.append(chunk_map.get((doc_id, idx - o)) or "")
+        nexts: list[str] = []
+        for o in range(1, window + 1):
+            if (idx + o) in selected_indices:
+                break
+            nexts.append(chunk_map.get((doc_id, idx + o)) or "")
+        item["expanded_content"] = _stitch_window(hit_text, prevs, nexts, max_chars)
         expanded.append(item)
     return expanded
+
+
+# 切片入库时带的上下文前缀，形如 ``[文档：xx | 章节：A > B]``（见 chunker._format_prefix）
+_PREFIX_RE = re.compile(r"^\[(?:文档|章节)：[^\n]*\]\n")
+# 判定 overlap 的最短公共长度：太短会把偶然相同的标点/虚词当成重叠误删
+_MIN_OVERLAP = 8
+_MAX_OVERLAP_SCAN = 600
+_SENTENCE_BOUNDARIES = ("\n", "。", "！", "？", "；", ".", "!", "?", ";")
+
+
+def _split_prefix(text: str) -> tuple[str, str]:
+    text = (text or "").strip()
+    match = _PREFIX_RE.match(text)
+    if not match:
+        return "", text
+    return match.group(0).strip(), text[match.end():].strip()
+
+
+def _overlap_len(left: str, right: str) -> int:
+    """``left`` 的后缀与 ``right`` 的前缀的最长重叠长度（切分器 chunk_overlap 产生的重复）。"""
+    limit = min(len(left), len(right), _MAX_OVERLAP_SCAN)
+    for k in range(limit, _MIN_OVERLAP - 1, -1):
+        if left.endswith(right[:k]):
+            return k
+    return 0
+
+
+def _trim_head(text: str, limit: int) -> str:
+    """从头截取不超过 ``limit`` 字符，尽量对齐到最近的换行或句末标点。"""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    min_keep = limit // 2
+    for pos in range(limit - 1, min_keep - 1, -1):
+        if head[pos] in _SENTENCE_BOUNDARIES:
+            return head[: pos + 1].rstrip()
+    return head
+
+
+def _trim_tail(text: str, limit: int) -> str:
+    """从尾截取不超过 ``limit`` 字符，尽量对齐到最近的换行或句末标点之后。"""
+    if len(text) <= limit:
+        return text
+    tail = text[len(text) - limit :]
+    max_drop = limit - (limit // 2)
+    for pos in range(max_drop):
+        if tail[pos] in _SENTENCE_BOUNDARIES:
+            trimmed = tail[pos + 1 :].lstrip()
+            if trimmed:
+                return trimmed
+    return tail
+
+
+def _stitch_window(hit_text: str, prevs: list[str], nexts: list[str], max_chars: int) -> str:
+    """以命中切片为中心拼接邻域上下文。
+
+    旧实现把 ``前片 + 命中片 + 后片`` 拼好后从头截断 ``[:max_chars]``，
+    chunk_size=800 时前片就吃掉大半预算，**命中片本身被截掉近一半、后片整片丢失**。
+
+    现在的规则：
+    1. 总输出长度（含前缀）严格不超过 ``max_chars``；
+    2. 命中片**完整保留**（只有它自己超过可用预算时才截断它）；
+    3. 同章节邻片剥掉重复的 ``[文档|章节]`` 前缀并去 overlap；
+       跨章节邻片显式保留其章节头，避免把上一章尾部张冠李戴到命中章节下；
+    4. 剩余预算由近及远、前后平分，并在截断邻片时尽量对齐到句末/换行边界。
+    """
+    prefix, hit_body = _split_prefix(hit_text)
+    if max_chars <= 0:
+        return hit_text
+    prefix_cost = (len(prefix) + 1) if prefix else 0
+    if prefix_cost >= max_chars:
+        return hit_text[:max_chars]
+    body_budget = max_chars - prefix_cost
+    if len(hit_body) >= body_budget:
+        return (f"{prefix}\n" if prefix else "") + hit_body[:body_budget]
+
+    # 由近及远解析邻片并去 overlap：保留跨章节前缀，同章节前缀置空避免重复
+    prev_items: list[tuple[str, str]] = []
+    right = hit_body
+    for raw in prevs:
+        n_prefix, body = _split_prefix(raw)
+        if not body:
+            break
+        cut = _overlap_len(body, right)
+        body = body[: len(body) - cut].strip() if cut else body
+        cross_prefix = n_prefix if (n_prefix and n_prefix != prefix) else ""
+        prev_items.append((cross_prefix, body))
+        right = body
+
+    next_items: list[tuple[str, str]] = []
+    left = hit_body
+    for raw in nexts:
+        n_prefix, body = _split_prefix(raw)
+        if not body:
+            break
+        cut = _overlap_len(left, body)
+        body = body[cut:].strip() if cut else body
+        cross_prefix = n_prefix if (n_prefix and n_prefix != prefix) else ""
+        next_items.append((cross_prefix, body))
+        left = body
+
+    budget = body_budget - len(hit_body)
+    before: list[tuple[bool, str]] = []  # (is_cross_section, rendered_text)
+    after: list[str] = []
+    for i in range(max(len(prev_items), len(next_items))):
+        # 同一距离上前后两片平分预算，一侧用不完的份额再让给另一侧
+        sides: list[tuple[str, str, str, int]] = []
+        for side, items in (("prev", prev_items), ("next", next_items)):
+            if i >= len(items):
+                continue
+            n_prefix, body = items[i]
+            if not body:
+                continue
+            hdr_len = (len(n_prefix) + 1) if n_prefix else 0
+            sides.append((side, n_prefix, body, hdr_len + len(body)))
+        usable = budget - len(sides)  # 每片预留 1 个换行符
+        if not sides or usable <= 0:
+            break
+        share = usable // len(sides)
+        takes = [min(total_len, share) for _, _, _, total_len in sides]
+        spare = usable - sum(takes)
+        for j, (_, _, _, total_len) in enumerate(sides):
+            extra = min(total_len - takes[j], spare)
+            takes[j] += extra
+            spare -= extra
+        for (side, n_prefix, body, _), take in zip(sides, takes):
+            hdr_len = (len(n_prefix) + 1) if n_prefix else 0
+            content_limit = take - hdr_len
+            if content_limit <= 0:
+                continue
+            piece = _trim_tail(body, content_limit) if side == "prev" else _trim_head(body, content_limit)
+            if not piece:
+                continue
+            rendered = f"{n_prefix}\n{piece}" if n_prefix else piece
+            if side == "prev":
+                before.insert(0, (bool(n_prefix), rendered))
+            else:
+                after.append(rendered)
+            budget -= len(rendered) + 1
+
+    # 若前片全部与命中片同章节（或无前片），把命中前缀放在最前；
+    # 若存在跨章节前片，把命中前缀紧贴在命中片前，避免前片内容挂在命中章节抬头下。
+    before_has_cross = any(is_cross for is_cross, _ in before)
+    before_texts = [text for _, text in before]
+    if before_has_cross:
+        hit_block = f"{prefix}\n{hit_body}" if prefix else hit_body
+        return "\n".join([*before_texts, hit_block, *after])
+    merged = "\n".join([*before_texts, hit_body, *after])
+    return f"{prefix}\n{merged}" if prefix else merged

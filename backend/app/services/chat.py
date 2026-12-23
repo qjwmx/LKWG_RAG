@@ -108,9 +108,6 @@ def answer_question_stream(
 
     final_state: dict = {}
     emitted_any = False
-    # Writer 跑了几次。>1 说明发生过重写，此时它的 token 会**重新**流一遍；
-    # 不通知前端清空的话，用户会看到"第一版 + 第二版"接在一起。
-    generate_rounds = 0
 
     # 联网不可用时**提前告知**，不要等到 done 才说。
     # 用户打开开关却什么都没发生，会以为开关坏了。
@@ -130,25 +127,15 @@ def answer_question_stream(
             data = part.get("data")
 
             if kind == "custom":
-                # 节点内直接发的进度事件，原样转发
+                # 节点内直接发的进度事件（含重写前发出的 reset），原样转发
                 if isinstance(data, dict) and data.get("type"):
                     yield data
                 continue
 
             if kind == "updates":
-                # 用 updates 数 Writer 跑了几轮。它给的是节点**原始返回**，
-                # 但这里只需要"generate 节点是否又执行了一次"这个信号，
-                # 不需要归约——正文与引用都取自 values 的最终快照。
-                if isinstance(data, dict):
-                    if "__interrupt__" in data:
-                        # 本图没有用 interrupt，出现即异常
-                        logger.warning("意外的 interrupt：%s", data["__interrupt__"])
-                    elif "generate" in data:
-                        generate_rounds += 1
-                        if generate_rounds > 1:
-                            # 重写开始：让前端丢掉上一版正文再重新累积。
-                            # 这一步是必须的——delta 是增量语义，前端只会 append。
-                            yield {"type": "reset"}
+                if isinstance(data, dict) and "__interrupt__" in data:
+                    # 本图没有用 interrupt，出现即异常
+                    logger.warning("意外的 interrupt：%s", data["__interrupt__"])
                 continue
 
             if kind == "messages":

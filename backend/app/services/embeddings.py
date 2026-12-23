@@ -155,7 +155,9 @@ class OpenAICompatibleEmbedding(Embeddings):
         return self._guard.check(vectors)
 
     def embed_query(self, text: str) -> list[float]:
-        return self.embed_documents([text])[0]
+        prefix = settings.embedding_query_prefix or ""
+        query_text = f"{prefix}{text}" if prefix and not text.startswith(prefix) else text
+        return self.embed_documents([query_text])[0]
 
 
 class HashEmbedding(Embeddings):
@@ -180,7 +182,9 @@ class HashEmbedding(Embeddings):
         return rows.tolist()
 
     def embed_query(self, text: str) -> list[float]:
-        return self.embed_documents([text])[0]
+        prefix = settings.embedding_query_prefix or ""
+        query_text = f"{prefix}{text}" if prefix and not text.startswith(prefix) else text
+        return self.embed_documents([query_text])[0]
 
 
 def _tokens(text: str) -> list[str]:
