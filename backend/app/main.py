@@ -15,13 +15,15 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
-from app.config import settings
+from app.config import BASE_DIR, settings
 from app.db.session import init_db
 from app.observability import ObservabilityMiddleware
 from app.routes import admin, auth, chat, knowledge, public, roco, system
@@ -225,11 +227,53 @@ def create_app() -> FastAPI:
     # **只暴露精灵图鉴的公开信息**，见其模块说明。
     app.include_router(public.router)
 
+    _mount_frontend(app)
+
+    return app
+
+
+def _mount_frontend(app: FastAPI) -> None:
+    """按配置挂载前端 SPA 构建产物；未开启或产物不存在时回退到 /docs 重定向。"""
+    dist_dir = (
+        Path(settings.frontend_dist).resolve()
+        if settings.frontend_dist
+        else (BASE_DIR.parent / "frontend" / "dist").resolve()
+    )
+    index_html = dist_dir / "index.html"
+
+    if settings.serve_frontend and index_html.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+        @app.get("/", include_in_schema=False)
+        def serve_root():
+            return FileResponse(index_html)
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str):
+            # 保护 API 与文档路径，避免把不存在的接口吞成 200 index.html
+            if (
+                full_path == "api"
+                or full_path.startswith("api/")
+                or full_path in {"docs", "redoc", "openapi.json"}
+            ):
+                raise HTTPException(status_code=404, detail="Not Found")
+
+            candidate = (dist_dir / full_path).resolve()
+            if candidate.is_relative_to(dist_dir) and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(index_html)
+
+        logger.info("已启用前端静态资源托管：%s", dist_dir)
+        return
+
+    if settings.serve_frontend:
+        logger.warning("SERVE_FRONTEND=true 但未找到前端构建产物：%s，已回退至 /docs", index_html)
+
     @app.get("/", include_in_schema=False)
     def index():
         return RedirectResponse(url="/docs")
-
-    return app
 
 
 app = create_app()

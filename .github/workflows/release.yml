@@ -1,0 +1,183 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "手动发版版本号（例如 v1.0.0），留空则使用当前 ref 名称"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify tests & build before release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install & test backend
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m pytest -q
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend dist
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Upload frontend dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 1
+
+  package-and-release:
+    name: Package one-click bundles & publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Download frontend dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Stage release bundle with one-click startup scripts
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          STAGE="dist_release/lkwg-rag-${RELEASE_TAG}"
+          rm -rf dist_release
+          mkdir -p "${STAGE}/backend" "${STAGE}/frontend/dist" "${STAGE}/deploy"
+
+          # 1. 复制后端源码（排除本地缓存、测试、数据库与密钥）
+          rsync -a \
+            --exclude='.env' \
+            --exclude='.venv' \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='.pytest_cache' \
+            --exclude='tests' \
+            --exclude='data/rag.db*' \
+            --exclude='data/checkpoints.db*' \
+            --exclude='data/_scrape_cache' \
+            --exclude='data/raw_documents/*' \
+            backend/ "${STAGE}/backend/"
+          mkdir -p "${STAGE}/backend/data/raw_documents"
+
+          # 2. 复制预构建前端产物（用户无需安装 Node.js）
+          cp -a frontend/dist/. "${STAGE}/frontend/dist/"
+
+          # 3. 复制部署配置与文档
+          cp -a deploy/. "${STAGE}/deploy/"
+          cp docker-compose.yml README.md DEPLOY.md "${STAGE}/"
+
+          # 4. 放置根目录一键启动脚本（Windows CRLF + Linux/macOS LF）
+          cp scripts/start.bat "${STAGE}/start.bat"
+          sed -i 's/\r$//; s/$/\r/' "${STAGE}/start.bat"
+
+          cp scripts/start.sh "${STAGE}/start.sh"
+          sed -i 's/\r$//' "${STAGE}/start.sh"
+          chmod +x "${STAGE}/start.sh" "${STAGE}/deploy/install.sh" "${STAGE}/deploy/check.sh"
+
+          # 5. 生成发行版快速上手说明
+          cat > "${STAGE}/QUICKSTART.txt" <<'EOF'
+          洛克王国：世界 PvP 阵容攻略 & RAG 知识库 — 一键启动包
+          ====================================================
+
+          本发行包已内置编译好的前端静态资源，无需安装 Node.js，仅需 Python 3.11+（推荐 3.12）。
+
+          【Windows 启动】
+            1. 解压到任意不含特殊字符的目录
+            2. 双击运行 start.bat（首次运行会自动创建 .venv、安装依赖并导入图鉴/阵容种子数据）
+            3. 浏览器自动打开 http://127.0.0.1:8000
+
+          【Linux / macOS 启动】
+            1. chmod +x start.sh
+            2. ./start.sh
+            3. 浏览器访问 http://127.0.0.1:8000
+
+          【配置 AI 模型】
+            - 首次启动会自动从 backend/.env.example 生成 backend/.env
+            - 编辑 backend/.env 填入 LLM_API_KEY（如 DeepSeek API Key）后重启即可使用 AI 问答与五 Agent 攻略研究
+            - 默认管理员账号：admin / admin（对外部署请务必修改）
+
+          【Docker 部署】
+            - 参考目录内 DEPLOY.md 与 deploy/docker/docker-compose.yml
+          EOF
+
+          # 6. 分别打 Windows (.zip) 与 Linux/macOS (.tar.gz) 发行包，并生成校验和
+          mkdir -p release_assets
+          (
+            cd dist_release
+            zip -rq "../release_assets/lkwg-rag-${RELEASE_TAG}-windows.zip" "lkwg-rag-${RELEASE_TAG}"
+            tar -czf "../release_assets/lkwg-rag-${RELEASE_TAG}-linux-macos.tar.gz" "lkwg-rag-${RELEASE_TAG}"
+          )
+          (
+            cd release_assets
+            sha256sum "lkwg-rag-${RELEASE_TAG}-windows.zip" "lkwg-rag-${RELEASE_TAG}-linux-macos.tar.gz" > SHA256SUMS.txt
+          )
+          ls -lh release_assets/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "LKWG_RAG ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          body: |
+            ## 🚀 一键启动发行包（无需安装 Node.js）
+
+            发行包已内置编译完成的前端界面与图鉴/阵容种子数据，解压后仅需 **Python 3.11+** 即可一键运行：
+
+            - **Windows**：下载 `lkwg-rag-${{ steps.meta.outputs.tag }}-windows.zip`，解压后双击 **`start.bat`**
+            - **Linux / macOS**：下载 `lkwg-rag-${{ steps.meta.outputs.tag }}-linux-macos.tar.gz`，解压后执行 **`./start.sh`**
+            - 启动完成后访问 `http://127.0.0.1:8000`（默认管理员账号 `admin / admin`，编辑 `backend/.env` 填入 `LLM_API_KEY` 即可启用 AI 问答与五 Agent 攻略研究）。
+
+            ---
+          files: |
+            release_assets/lkwg-rag-${{ steps.meta.outputs.tag }}-windows.zip
+            release_assets/lkwg-rag-${{ steps.meta.outputs.tag }}-linux-macos.tar.gz
+            release_assets/SHA256SUMS.txt

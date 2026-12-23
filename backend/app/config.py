@@ -95,9 +95,13 @@ class Settings(BaseSettings):
     # hash 伪嵌入无语义自动关闭；设为 0 表示仅做精确正文去重。
     retrieval_dedup_similarity: float = 0.96
 
-    # ------------------------------------------------------------------ CORS
+    # ------------------------------------------------------------------ CORS 与前端托管
     # 逗号分隔的允许来源，默认 "*" 保持开箱即用；对外部署请收紧为实际前端域名。
     cors_allow_origins: str = "*"
+    # 是否由后端直接托管前端构建产物（单端口部署 / Docker / Release 一键启动包）。
+    serve_frontend: bool = False
+    # 前端构建产物目录；留空时默认取 <repo>/frontend/dist。
+    frontend_dist: str = ""
 
     # 结构化输出的实现方式。**必须可配，不能写死**：
     # ``json_schema`` 只有较新的 OpenAI 端点支持，DeepSeek 会直接返回
