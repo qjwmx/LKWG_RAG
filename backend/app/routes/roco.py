@@ -14,14 +14,14 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.domain.roco import GAME_NAME, LINEUP_FILTER_OPTIONS
 from app.schemas import CODE_BAD_REQUEST, CODE_NOT_FOUND, BaseResponse
 from app.security import CurrentUser, get_current_user
-from app.services import roco_store, strategy_service, web_search
+from app.services import domain_graph, roco_store, strategy_service, web_search
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +222,27 @@ def top_pets(
             "notice": "统计口径为玩家投稿阵容中的出现次数，不代表对局使用率或强度排名。",
         }
     )
+
+
+@router.get("/graph/query", summary="领域知识图谱多跳检索（属性克制 × 技能 × 阵容共现）")
+def graph_query(
+    q: str = Query(..., min_length=1, max_length=200, description="自然语言查询"),
+    target_pet: str = "",
+    lineup_type: str = "pvp",
+    top_pets: int = 8,
+    top_lineups: int = 4,
+    user: CurrentUser = Depends(get_current_user),
+) -> BaseResponse:
+    top_pets = max(1, min(top_pets, 20))
+    top_lineups = max(1, min(top_lineups, 10))
+    data = domain_graph.query_graph(
+        q,
+        target_pet=target_pet,
+        lineup_type=lineup_type,
+        top_pets=top_pets,
+        top_lineups=top_lineups,
+    )
+    return BaseResponse.success(data=data)
 
 
 # --------------------------------------------------------------------------- 攻略研究

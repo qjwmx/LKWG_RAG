@@ -681,4 +681,11 @@ def lookup_domain_context(question: str, *, max_pets: int = 2, max_skills: int =
                 f"- 防御弱点（被 2x 克制）：{weak_to}"
             )
 
+    # 4. 轻量领域知识图谱多跳检索（HippoRAG 思路：属性克制 × 技能 × 阵容共现 PPR）
+    from app.services import domain_graph
+
+    graph_block = domain_graph.retrieve_graph_context(text, top_pets=6, top_lineups=3)
+    if graph_block:
+        blocks.append(graph_block)
+
     return "\n\n".join(blocks)

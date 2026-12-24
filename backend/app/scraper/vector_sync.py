@@ -22,7 +22,7 @@ from sqlalchemy import delete, select
 
 from app.cache import bump_corpus_version
 from app.config import SCOPE_PUBLIC
-from app.db.domain_models import LineupMemberRecord, LineupRecord
+from app.db.domain_models import LineupMemberRecord, LineupRecord, PetRecord, SkillRecord
 from app.db.models import DocumentRecord
 from app.db.session import transaction
 from app.services import documents as document_service
@@ -30,6 +30,7 @@ from app.services import documents as document_service
 logger = logging.getLogger(__name__)
 
 SOURCE_LABEL = "lineup_sync"
+PETDEX_SOURCE_LABEL = "petdex_sync"
 
 
 def _quality_score(lineup: LineupRecord, members: list[LineupMemberRecord]) -> tuple:
@@ -175,6 +176,123 @@ def sync_lineups_to_vectors(
 
     return {
         "lineups": len(lineups),
+        "docs_ok": docs_ok,
+        "chunks": total_chunks,
+        "failed": failed,
+        "error": last_error,
+    }
+
+
+def _render_pet_md(pet: PetRecord) -> str:
+    st = pet.stats or {}
+    attrs = " / ".join(pet.attributes or []) or "未知"
+    ab = pet.ability or {}
+    ab_str = f"{ab.get('name', '')}：{ab.get('description', '')}" if ab.get("name") else "无"
+    form_str = f"（{pet.form}）" if pet.form else ""
+    skills_preview = "、".join((pet.skill_names or [])[:12]) or "暂无"
+    return (
+        f"## {pet.name}{form_str}（#{pet.no}）\n"
+        f"- 属性：{attrs}\n"
+        f"- 种族值：总和 {pet.stats_total}（HP {st.get('hp', 0)} / 物攻 {st.get('atk', 0)} / "
+        f"魔攻 {st.get('sp_atk', 0)} / 物防 {st.get('def', 0)} / 魔防 {st.get('sp_def', 0)} / 速度 {pet.stats_spd}）\n"
+        f"- 特性：{ab_str}\n"
+        f"- 代表可学技能：{skills_preview}"
+    )
+
+
+def _render_skill_md(skill: SkillRecord) -> str:
+    return (
+        f"## {skill.name}\n"
+        f"- 属性：{skill.attribute or '无'} | 分类：{skill.category or '未知'} | "
+        f"威力：{skill.power} | 能耗：{skill.cost}\n"
+        f"- 效果：{skill.description or '无'}"
+    )
+
+
+def sync_petdex_to_vectors(
+    *,
+    owner: str = "admin",
+    pet_batch_size: int = 40,
+    skill_batch_size: int = 60,
+) -> dict[str, int | str]:
+    """将全部精灵图鉴与技能图鉴同步渲染进向量检索库（幂等）。
+
+    使知识库检索（分类「精灵图鉴」「技能图鉴」）与对话模式混合检索也能直接命中
+    最新同步的精灵与技能条目。
+    """
+    with transaction() as session:
+        pets = (
+            session.execute(select(PetRecord).order_by(PetRecord.no.asc(), PetRecord.name.asc(), PetRecord.form.asc()))
+            .scalars()
+            .all()
+        )
+        skills = (
+            session.execute(select(SkillRecord).order_by(SkillRecord.name.asc()))
+            .scalars()
+            .all()
+        )
+
+    with transaction() as session:
+        session.execute(delete(DocumentRecord).where(DocumentRecord.source_label == PETDEX_SOURCE_LABEL))
+    bump_corpus_version()
+
+    docs_ok = 0
+    total_chunks = 0
+    failed = 0
+    last_error = ""
+
+    # 1. 精灵图鉴分批入库
+    for batch_idx, start in enumerate(range(0, len(pets), pet_batch_size), start=1):
+        batch = pets[start : start + pet_batch_size]
+        header = f"# 洛克王国：世界 精灵图鉴（第 {batch_idx} 批）\n\n"
+        content = header + "\n\n".join(_render_pet_md(p) for p in batch)
+        res = document_service.ingest_bytes(
+            file_name=f"petdex_pets_batch_{batch_idx:02d}.md",
+            file_bytes=content.encode("utf-8"),
+            category="精灵图鉴",
+            title=f"精灵图鉴合集（第 {batch_idx} 批）",
+            version="sync",
+            source_label=PETDEX_SOURCE_LABEL,
+            owner=owner,
+            scope=SCOPE_PUBLIC,
+        )
+        if res["status"] == "success":
+            docs_ok += 1
+            total_chunks += int((res.get("document") or {}).get("chunk_count") or 0)
+        else:
+            failed += 1
+            last_error = res.get("message") or ""
+            if "嵌入失败" in last_error or "API Key" in last_error:
+                break
+
+    # 2. 技能图鉴分批入库
+    if not failed:
+        for batch_idx, start in enumerate(range(0, len(skills), skill_batch_size), start=1):
+            batch = skills[start : start + skill_batch_size]
+            header = f"# 洛克王国：世界 技能图鉴（第 {batch_idx} 批）\n\n"
+            content = header + "\n\n".join(_render_skill_md(s) for s in batch)
+            res = document_service.ingest_bytes(
+                file_name=f"petdex_skills_batch_{batch_idx:02d}.md",
+                file_bytes=content.encode("utf-8"),
+                category="技能图鉴",
+                title=f"技能图鉴合集（第 {batch_idx} 批）",
+                version="sync",
+                source_label=PETDEX_SOURCE_LABEL,
+                owner=owner,
+                scope=SCOPE_PUBLIC,
+            )
+            if res["status"] == "success":
+                docs_ok += 1
+                total_chunks += int((res.get("document") or {}).get("chunk_count") or 0)
+            else:
+                failed += 1
+                last_error = res.get("message") or ""
+                if "嵌入失败" in last_error or "API Key" in last_error:
+                    break
+
+    return {
+        "pets": len(pets),
+        "skills": len(skills),
         "docs_ok": docs_ok,
         "chunks": total_chunks,
         "failed": failed,

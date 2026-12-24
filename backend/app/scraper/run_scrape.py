@@ -87,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list-sources", action="store_true", help="列出可用数据源后退出")
     parser.add_argument("--dedupe", action="store_true", help="按内容签名对数据库阵容表去重")
     parser.add_argument("--sync-vectors", action="store_true", help="将数据库全部阵容同步渲染进向量检索库")
+    parser.add_argument("--sync-petdex", action="store_true", help="从 BWIKI 抓取更新最新精灵图鉴、技能与图标")
     parser.add_argument("--quiet", action="store_true", help="只输出进度，不打日志")
     args = parser.parse_args(argv)
 
@@ -101,6 +102,19 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
 
+    if args.sync_petdex:
+        from app.scraper import petdex
+
+        init_db()
+        res = petdex.sync_petdex_from_bwiki(force_images=True)
+        _print(
+            f"图鉴与图标同步完成：精灵新增 {res['pets_inserted']} / 更新 {res['pets_updated']} "
+            f"（库内共 {res['db_pets_total']} 只，带头像 {res['db_pets_with_image']} 只）；"
+            f"技能新增 {res['skills_inserted']} / 更新 {res['skills_updated']} "
+            f"（库内共 {res['db_skills_total']} 个，带图标 {res['db_skills_with_icon']} 个）。"
+        )
+        return 0
+
     if args.dedupe or args.sync_vectors:
         from app.scraper import vector_sync
 
@@ -114,12 +128,23 @@ def main(argv: list[str] | None = None) -> int:
             res = vector_sync.sync_lineups_to_vectors()
             if res["failed"]:
                 _print(
-                    f"[!] 向量索引同步中止：成功 {res['docs_ok']} 份文档（{res['chunks']} 切片），"
+                    f"[!] 阵容向量索引同步中止：成功 {res['docs_ok']} 份文档（{res['chunks']} 切片），"
                     f"失败原因：{res['error']}"
                 )
                 return 1
             _print(
-                f"向量索引同步完成：{res['lineups']} 套阵容 -> {res['docs_ok']} 份文档 / {res['chunks']} 个切片。"
+                f"阵容向量索引同步完成：{res['lineups']} 套阵容 -> {res['docs_ok']} 份文档 / {res['chunks']} 个切片。"
+            )
+            pet_res = vector_sync.sync_petdex_to_vectors()
+            if pet_res["failed"]:
+                _print(
+                    f"[!] 图鉴向量索引同步中止：成功 {pet_res['docs_ok']} 份文档（{pet_res['chunks']} 切片），"
+                    f"失败原因：{pet_res['error']}"
+                )
+                return 1
+            _print(
+                f"图鉴向量索引同步完成：{pet_res['pets']} 只精灵 + {pet_res['skills']} 个技能 -> "
+                f"{pet_res['docs_ok']} 份文档 / {pet_res['chunks']} 个切片。"
             )
         return 0
 

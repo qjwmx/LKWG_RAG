@@ -355,6 +355,9 @@ def seed_all() -> dict:
     lineups, members = seed_lineups()
     stats["lineups"] = lineups
     stats["lineup_members"] = members
+    from app.services import domain_graph
+
+    domain_graph.invalidate_graph_cache()
     return stats
 
 

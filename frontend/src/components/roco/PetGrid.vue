@@ -87,13 +87,23 @@ const SKELETON_COUNT = 9
         </button>
       </div>
 
-      <!-- 只展示前 N 只时给出提示，避免用户以为"只有这些" -->
-      <p
+      <!-- 分页加载更多：支持直接浏览全库 600+ 精灵 -->
+      <div
         v-if="pets.length && petsTotal > pets.length"
-        class="py-3 text-center text-[10px] ink-subtle"
+        class="flex flex-col items-center gap-1.5 py-3 text-center"
       >
-        显示前 {{ pets.length }} 只（共 {{ petsTotal }} 只）—— 用搜索或筛选缩小范围
-      </p>
+        <p class="text-[10px] ink-subtle">
+          已显示 {{ pets.length }} / 共 {{ petsTotal }} 只
+        </p>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs rounded-full border border-base-content/15 px-3 text-[11px]"
+          :disabled="petsLoading"
+          @click="roco.loadMorePets()"
+        >
+          {{ petsLoading ? '加载中…' : `加载更多（剩余 ${petsTotal - pets.length} 只）` }}
+        </button>
+      </div>
     </div>
   </div>
 </template>

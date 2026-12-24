@@ -118,6 +118,29 @@ export const useRocoStore = defineStore('roco', () => {
     }
   }
 
+  async function loadMorePets(): Promise<void> {
+    if (petsLoading.value || pets.value.length >= petsTotal.value) return
+    petsLoading.value = true
+    try {
+      const result = await rocoApi.pets({
+        keyword: petKeyword.value,
+        attributes: petAttributes.value,
+        min_total: petMinTotal.value,
+        sort: petSort.value,
+        limit: 120,
+        offset: pets.value.length,
+      })
+      if (result.pets.length) {
+        const seen = new Set(pets.value.map((p) => p.id))
+        const appended = result.pets.filter((p) => !seen.has(p.id))
+        pets.value = [...pets.value, ...appended]
+      }
+      petsTotal.value = result.total
+    } finally {
+      petsLoading.value = false
+    }
+  }
+
   /** 勾选/取消一个属性，立即重新筛选。 */
   async function toggleAttribute(type: string): Promise<void> {
     const next = petAttributes.value.includes(type)
@@ -383,6 +406,7 @@ export const useRocoStore = defineStore('roco', () => {
     newStrategySession,
     loadWebStatus,
     loadPets,
+    loadMorePets,
     toggleAttribute,
     clearPetFilters,
     setPetSort,

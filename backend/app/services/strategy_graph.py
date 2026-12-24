@@ -53,7 +53,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.domain.roco import ALL_TYPES, GAME_NAME
-from app.services import agent_common, checkpoint, roco_store, web_search
+from app.services import agent_common, checkpoint, domain_graph, roco_store, web_search
 from app.services.agent_common import ResearchPlan, ResearchUnit, ReviewVerdict
 
 logger = logging.getLogger(__name__)
@@ -200,6 +200,7 @@ def _gather_evidence(state: StrategyState, topic: str) -> dict:
         "lineups": [],
         "pets": [],
         "teammates": [],
+        "graph_insights": "",
         "web": [],
         "web_error": "",
     }
@@ -261,6 +262,15 @@ def _gather_evidence(state: StrategyState, topic: str) -> dict:
         seen.add(lineup["id"])
         unique.append(lineup)
     bundle["lineups"] = unique
+
+    # 3.8) 领域知识图谱多跳检索（属性克制 × 技能 × 阵容共现 PPR）
+    bundle["graph_insights"] = domain_graph.retrieve_graph_context(
+        topic,
+        target_pet=target,
+        lineup_type=lineup_type,
+        top_pets=6,
+        top_lineups=3,
+    )
 
     # 4) 联网检索（用户显式打开时才跑）。
     #    放在最后：本地资料先取好，联网失败也不影响它。
@@ -385,6 +395,9 @@ def _render_bundle(bundle: dict) -> str:
             if lineup.get("blood_magic"):
                 lines.append(f"血脉魔法：{lineup['blood_magic']}")
             lines.append(f"成员：{'、'.join(lineup['member_names'])}")
+
+    if bundle.get("graph_insights"):
+        lines.append("\n" + bundle["graph_insights"])
 
     if not lines:
         lines.append("（本地知识库中没有检索到相关资料）")
