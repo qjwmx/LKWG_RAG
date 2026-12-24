@@ -524,16 +524,22 @@ def _search(
     dense_top = _top_indices(dense_scores, pool_size)
 
     # 2. 混合检索：BM25 词法打分 + RRF 融合
+    #    hash 伪嵌入无真实语义，降级模式下压低伪向量权重、提高 BM25 权重，避免随机哈希撞车淹没词法命中。
     bm25 = np.zeros(index.size, dtype=np.float32)
     coverage = np.zeros(index.size, dtype=np.float32)
     rrf: dict[int, float] = {}
+    from app.services.embeddings import is_degraded
+
+    degraded = is_degraded()
+    dense_w = 0.25 if (degraded and settings.hybrid_search_enabled) else 1.0
+    bm25_w = 2.0 if degraded else 1.0
     for rank, doc_idx in enumerate(dense_top, start=1):
-        rrf[doc_idx] = 1.0 / (_RRF_K + rank)
+        rrf[doc_idx] = dense_w / (_RRF_K + rank)
     if settings.hybrid_search_enabled:
         bm25, coverage = index._bm25_and_coverage(query)
         bm25_top = [i for i in _top_indices(bm25, pool_size) if bm25[i] > 0.0]
         for rank, doc_idx in enumerate(bm25_top, start=1):
-            rrf[doc_idx] = rrf.get(doc_idx, 0.0) + 1.0 / (_RRF_K + rank)
+            rrf[doc_idx] = rrf.get(doc_idx, 0.0) + bm25_w / (_RRF_K + rank)
     candidates = sorted(rrf.keys(), key=lambda i: (-rrf[i], -float(dense_scores[i])))
 
     # 3. 相关性门槛：稠密与词法都很弱的候选直接丢弃，宁可返回空让下游走"资料不足"，

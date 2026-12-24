@@ -95,6 +95,14 @@ class Settings(BaseSettings):
     # hash 伪嵌入无语义自动关闭；设为 0 表示仅做精确正文去重。
     retrieval_dedup_similarity: float = 0.96
 
+    # ------------------------------------------------------------------ CRAG 纠错检索
+    # 检索后自动评估本地证据置信度（correct / ambiguous / incorrect）：
+    # - correct：直接进入回答；
+    # - ambiguous / incorrect：先做一次去噪关键词重写重检，仍不足且用户开启联网时自动触发纠错联网兜底。
+    crag_enabled: bool = True
+    crag_correct_score: float = 0.45
+    crag_correct_coverage: float = 0.55
+
     # ------------------------------------------------------------------ CORS 与前端托管
     # 逗号分隔的允许来源，默认 "*" 保持开箱即用；对外部署请收紧为实际前端域名。
     cors_allow_origins: str = "*"

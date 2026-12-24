@@ -1,0 +1,210 @@
+{
+  "version": "1.0",
+  "description": "《洛克王国：世界》RAG 知识库与领域图谱离线黄金评测集（30 题，覆盖 5 大维度）",
+  "cases": [
+    {
+      "id": "mech-01",
+      "category": "mechanism_qa",
+      "query": "洛克王国世界一共有多少个属性？双属性克制倍率怎么算？",
+      "expected_doc_titles": ["属性克制机制"],
+      "expected_keywords": ["19", "相乘", "×4"]
+    },
+    {
+      "id": "mech-02",
+      "category": "mechanism_qa",
+      "query": "火系打草冰双属性和水草双属性分别是多少倍？",
+      "expected_doc_titles": ["属性克制机制"],
+      "expected_keywords": ["×4", "×1"]
+    },
+    {
+      "id": "mech-03",
+      "category": "mechanism_qa",
+      "query": "性格对能力值的增减幅度是多少？固执性格加什么减什么？",
+      "expected_doc_titles": ["性格与个体值"],
+      "expected_keywords": ["10%", "固执", "物攻", "魔攻"]
+    },
+    {
+      "id": "mech-04",
+      "category": "mechanism_qa",
+      "query": "冷静性格和勇敢性格分别降低哪项能力？",
+      "expected_doc_titles": ["性格与个体值"],
+      "expected_keywords": ["冷静", "勇敢", "速度"]
+    },
+    {
+      "id": "mech-05",
+      "category": "mechanism_qa",
+      "query": "一套 PvP 阵容由几只精灵和几个血脉魔法组成？",
+      "expected_doc_titles": ["PvP 基础规则"],
+      "expected_keywords": ["6", "4", "血脉魔法"]
+    },
+    {
+      "id": "mech-06",
+      "category": "mechanism_qa",
+      "query": "PvP 里的轮转 Switch 有哪些核心要点？",
+      "expected_doc_titles": ["PvP 基础规则"],
+      "expected_keywords": ["轮转", "换人", "弱点"]
+    },
+    {
+      "id": "mech-07",
+      "category": "mechanism_qa",
+      "query": "请问一下，无属性参与属性克制倍率计算吗？谢谢",
+      "expected_doc_titles": ["属性克制机制"],
+      "expected_keywords": ["无", "不参与"]
+    },
+    {
+      "id": "mech-08",
+      "category": "mechanism_qa",
+      "query": "麻烦帮我查一下沉默和平和性格各自加减什么属性呢？",
+      "expected_doc_titles": ["性格与个体值"],
+      "expected_keywords": ["沉默", "平和", "生命"]
+    },
+
+    {
+      "id": "pet-01",
+      "category": "pet_lookup",
+      "query": "寂灭骨龙的速度和属性是什么？",
+      "expected_entities": ["寂灭骨龙"],
+      "expected_keywords": ["寂灭骨龙", "速度", "种族值"]
+    },
+    {
+      "id": "pet-02",
+      "category": "pet_lookup",
+      "query": "音速犬的种族值和特性怎么样？",
+      "expected_entities": ["音速犬"],
+      "expected_keywords": ["音速犬", "火", "120"]
+    },
+    {
+      "id": "pet-03",
+      "category": "pet_lookup",
+      "query": "火神的速度是多少？",
+      "expected_entities": ["火神"],
+      "expected_keywords": ["火神", "130"]
+    },
+    {
+      "id": "pet-04",
+      "category": "pet_lookup",
+      "query": "绒光优优是什么属性？常和哪些队友组队？",
+      "expected_entities": ["绒光优优"],
+      "expected_keywords": ["绒光优优", "地", "光"]
+    },
+    {
+      "id": "pet-05",
+      "category": "pet_lookup",
+      "query": "海豹船长的属性和种族值总和是多少？",
+      "expected_entities": ["海豹船长"],
+      "expected_keywords": ["海豹船长", "武", "水"]
+    },
+    {
+      "id": "pet-06",
+      "category": "pet_lookup",
+      "query": "火系克制哪些属性？又怕哪些属性？",
+      "expected_entities": ["火"],
+      "expected_keywords": ["攻击克制", "防御弱点", "冰"]
+    },
+
+    {
+      "id": "graph-01",
+      "category": "multihop_graph",
+      "query": "既能联防冰系、速度超过110、又常和寂灭骨龙组队的精灵有哪些？",
+      "expected_any_pets": ["绒光优优", "音速犬", "火神", "尖嘴狐仙"],
+      "expected_min_candidates": 2
+    },
+    {
+      "id": "graph-02",
+      "category": "multihop_graph",
+      "query": "推荐几个能脱离中转顺便回能量、或者带先手减伤应对的精灵",
+      "expected_any_pets": ["海豹船长", "龙息帕尔", "画间沉铁兽", "水灵"],
+      "expected_min_candidates": 2
+    },
+    {
+      "id": "graph-03",
+      "category": "multihop_graph",
+      "query": "速度超过120且能克制水系的精灵有哪些？",
+      "expected_any_pets": ["卡瓦重", "星光狮", "魔力猫", "武斗酷猫", "电球咩咩"],
+      "expected_min_candidates": 2
+    },
+    {
+      "id": "graph-04",
+      "category": "multihop_graph",
+      "query": "既能反制火系又带回复续航能力的精灵推荐",
+      "expected_any_pets": ["水灵", "海豹船长", "绒光优优"],
+      "expected_min_candidates": 1
+    },
+    {
+      "id": "graph-05",
+      "category": "multihop_graph",
+      "query": "带先手技能且和寂灭骨龙搭配的精灵",
+      "expected_any_pets": ["音速犬", "绒光优优", "海豹船长", "尖嘴狐仙", "龙息帕尔"],
+      "expected_min_candidates": 1
+    },
+    {
+      "id": "graph-06",
+      "category": "multihop_graph",
+      "query": "能驱散敌方增益或者控能量的反制手有哪些？",
+      "expected_any_pets": ["龙息帕尔", "海豹船长", "画间沉铁兽", "水灵"],
+      "expected_min_candidates": 1
+    },
+
+    {
+      "id": "lineup-01",
+      "category": "lineup_qa",
+      "query": "有没有包含寂灭骨龙的 PvP 阵容攻略？",
+      "expected_keywords": ["寂灭骨龙"]
+    },
+    {
+      "id": "lineup-02",
+      "category": "lineup_qa",
+      "query": "海豹船长一般搭配什么血脉魔法和队友？",
+      "expected_keywords": ["海豹船长"]
+    },
+    {
+      "id": "lineup-03",
+      "category": "lineup_qa",
+      "query": "绒光优优在玩家投稿阵容里常带哪些技能？",
+      "expected_keywords": ["绒光优优"]
+    },
+    {
+      "id": "lineup-04",
+      "category": "lineup_qa",
+      "query": "火神和音速犬的速攻阵容怎么搭配？",
+      "expected_keywords": ["火神", "音速犬"]
+    },
+    {
+      "id": "lineup-05",
+      "category": "lineup_qa",
+      "query": "画间沉铁兽在 PvP 阵容中的配招思路是什么？",
+      "expected_keywords": ["画间沉铁兽"]
+    },
+
+    {
+      "id": "unans-01",
+      "category": "unanswerable",
+      "query": "公司差旅费报销发票超过30天还能走财务审批吗？",
+      "expect_abstain": true
+    },
+    {
+      "id": "unans-02",
+      "category": "unanswerable",
+      "query": "原神雷电将军零命带渔获还是薙草之稻光圣遗物怎么刷？",
+      "expect_abstain": true
+    },
+    {
+      "id": "unans-03",
+      "category": "unanswerable",
+      "query": "北京明天早高峰限行尾号是多少？",
+      "expect_abstain": true
+    },
+    {
+      "id": "unans-04",
+      "category": "unanswerable",
+      "query": "Kubernetes Pod 出现 CrashLoopBackOff 怎么排查 OOMKilled？",
+      "expect_abstain": true
+    },
+    {
+      "id": "unans-05",
+      "category": "unanswerable",
+      "query": "清蒸鲈鱼蒸几分钟最嫩不腥？",
+      "expect_abstain": true
+    }
+  ]
+}

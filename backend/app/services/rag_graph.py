@@ -76,7 +76,7 @@ from app.config import (
     QUESTION_TYPE_LABELS,
     settings,
 )
-from app.services import agent_common, roco_store, storage, vector_store, web_search
+from app.services import agent_common, crag, roco_store, storage, vector_store, web_search
 from app.services.agent_common import ResearchPlan, ResearchUnit
 
 logger = logging.getLogger(__name__)
@@ -558,6 +558,35 @@ def analyst(state: RagState) -> dict:
         and (not finding.get("evidence") or "资料不足" in (finding.get("summary") or ""))
     ]
 
+    # CRAG 置信度评估（深度模式：在所有并行 Researcher 汇合后统一评估，必要时触发纠错联网兜底）
+    crag_payload: dict | None = None
+    web_results_extra: list[dict] = []
+    web_error_out = ""
+    if settings.crag_enabled:
+        question = state.get("effective_question") or state["question"]
+        assessment = crag.evaluate_evidence(
+            question,
+            hits,
+            domain_context=state.get("domain_context") or "",
+            web_results=state.get("web_results") or [],
+        )
+        web_fallback = False
+        if (
+            assessment.grade != "correct"
+            and state.get("use_web")
+            and web_search.is_configured()
+            and not (state.get("web_results") or [])
+        ):
+            web_fallback = True
+            try:
+                web_results_extra = web_search.search(crag.build_web_fallback_query(question))
+            except web_search.WebSearchError as exc:
+                web_error_out = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("深度模式 CRAG 纠错联网兜底失败")
+                web_error_out = f"{type(exc).__name__}: {exc}"
+        crag_payload = {**assessment.to_dict(), "web_fallback": web_fallback}
+
     writer(
         {
             "type": "artifact",
@@ -567,15 +596,21 @@ def analyst(state: RagState) -> dict:
                 "gaps": gaps,
                 "finding_count": len(findings),
                 "reference_count": len(references),
+                **({"crag": crag_payload} if crag_payload else {}),
             },
         }
     )
-    return {
+    out: dict = {
         "analysis": _render_findings(findings),
         "references": references,
         "context": context,
         "evidence_gaps": gaps,
     }
+    if web_results_extra:
+        out["web_results"] = web_results_extra
+    if web_error_out:
+        out["web_error"] = web_error_out
+    return out
 
 
 def _merge_hits(hits: list[dict]) -> list[dict]:
@@ -1149,9 +1184,83 @@ def fast_retrieve(state: RagState) -> dict:
         if (state.get("precheck_count") or 0) > 0
         else []
     )
+
+    # CRAG 证据置信度评估与自动纠错回退（去噪重写重检 + 联网兜底）
+    domain_ctx = state.get("domain_context") or ""
+    web_results_extra: list[dict] = []
+    web_error_out = ""
+    retried = False
+    web_fallback = False
+
+    if settings.crag_enabled:
+        hits = crag.filter_irrelevant_hits(question, hits)
+        assessment = crag.evaluate_evidence(
+            question,
+            hits,
+            domain_context=domain_ctx,
+            web_results=state.get("web_results") or [],
+        )
+        if assessment.grade != "correct" and (state.get("precheck_count") or 0) > 0:
+            simplified = crag.simplify_query_for_retry(question)
+            if simplified and simplified != question:
+                retried = True
+                retry_hits = _retrieve_for_unit(
+                    {
+                        "unit_id": "fast_crag",
+                        "category": state.get("category") or "全部",
+                        "username": state.get("username") or "",
+                        "is_admin": bool(state.get("is_admin")),
+                    },
+                    simplified,
+                )
+                retry_hits = crag.filter_irrelevant_hits(simplified, retry_hits)
+                retry_assessment = crag.evaluate_evidence(
+                    simplified,
+                    retry_hits,
+                    domain_context=domain_ctx,
+                    web_results=state.get("web_results") or [],
+                )
+                if retry_hits and retry_assessment.confidence >= assessment.confidence:
+                    hits = retry_hits
+                    assessment = retry_assessment
+
+        if (
+            assessment.grade != "correct"
+            and state.get("use_web")
+            and web_search.is_configured()
+            and not (state.get("web_results") or [])
+        ):
+            web_fallback = True
+            fallback_q = crag.build_web_fallback_query(question)
+            try:
+                web_results_extra = web_search.search(fallback_q)
+            except web_search.WebSearchError as exc:
+                web_error_out = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("CRAG 纠错联网兜底失败")
+                web_error_out = f"{type(exc).__name__}: {exc}"
+
+        writer(
+            {
+                "type": "artifact",
+                "agent": "Researcher",
+                "kind": "crag",
+                "payload": {
+                    **assessment.to_dict(),
+                    "retried": retried,
+                    "web_fallback": web_fallback,
+                },
+            }
+        )
+
     references, context = _build_evidence(hits)
 
-    has_any = bool(references or state.get("web_results") or state.get("domain_context"))
+    has_any = bool(
+        references
+        or state.get("web_results")
+        or web_results_extra
+        or domain_ctx
+    )
     writer(
         {
             "type": "agent_status",
@@ -1161,18 +1270,31 @@ def fast_retrieve(state: RagState) -> dict:
             "detail": (
                 f"命中 {len(references)} 份参考文档，直接撰写回答"
                 if references
-                else ("命中结构化图鉴数据，直接撰写回答" if state.get("domain_context") else "未命中本地切片")
+                else (
+                    "命中结构化图鉴数据，直接撰写回答"
+                    if domain_ctx
+                    else (
+                        f"本地证据不足，CRAG 联网补充 {len(web_results_extra)} 条外部资料"
+                        if web_results_extra
+                        else "未命中本地切片"
+                    )
+                )
             ),
             "percent": 55,
         }
     )
-    return {
+    out: dict = {
         "hits": hits,
         "references": references,
         "context": context,
         "analysis": "",
         "evidence_gaps": [],
     }
+    if web_results_extra:
+        out["web_results"] = web_results_extra
+    if web_error_out:
+        out["web_error"] = web_error_out
+    return out
 
 
 def route_after_generate(state: RagState) -> str:
