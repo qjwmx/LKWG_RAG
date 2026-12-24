@@ -97,10 +97,13 @@ async function logout(): Promise<void> {
            它是 sticky 的，正文会从下面滚过去，所以必须真的模糊，
            否则文字会清晰地穿过顶栏。 -->
       <header
-        class="glass-chrome sticky top-0 z-20 border-b"
-        style="border-color: var(--hairline); height: var(--shell-header-h)"
+        class="glass-chrome sticky top-0 z-20 shrink-0 border-b"
+        style="border-color: var(--hairline)"
       >
-      <div class="mx-auto flex h-full max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
+      <div
+        class="mx-auto flex max-w-[1600px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6"
+        style="height: var(--shell-header-h)"
+      >
         <!-- 左侧品牌：克制极简 -->
         <RouterLink to="/strategy" class="flex shrink-0 items-center gap-2.5">
           <div
@@ -114,16 +117,16 @@ async function logout(): Promise<void> {
           </span>
         </RouterLink>
 
-        <!-- 居中分段胶囊导航（Apple / Notion 极简风） -->
+        <!-- 居中分段胶囊导航（Apple / Notion 极简风，窄屏横向滚动防挤压） -->
         <nav
-          class="bg-base-content/[0.05] inline-flex items-center gap-0.5 rounded-full p-1"
+          class="bg-base-content/[0.05] scrollbar-slim inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1"
           aria-label="主导航"
         >
           <RouterLink
             v-for="item in navItems"
             :key="item.to"
             :to="item.to"
-            class="rounded-full px-3.5 py-1 text-xs transition-all sm:px-4 sm:text-[13px]"
+            class="shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs transition-all sm:px-4 sm:text-[13px]"
             :class="
               isActive(item)
                 ? 'bg-base-100 text-base-content font-semibold shadow-xs'
@@ -134,12 +137,13 @@ async function logout(): Promise<void> {
           </RouterLink>
         </nav>
 
-        <!-- 右侧工具：极简图标化 + Ctrl+K 快捷搜索入口 -->
-        <div class="flex shrink-0 items-center gap-1.5">
+        <!-- 右侧工具：极简图标化 + 全端可用的 Ctrl+K 快捷搜索入口 -->
+        <div class="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
             type="button"
-            class="bg-base-content/[0.05] hover:bg-base-content/[0.09] hidden items-center gap-2 rounded-full px-3 py-1 text-xs transition-colors lg:inline-flex"
+            class="bg-base-content/[0.05] hover:bg-base-content/[0.09] inline-flex items-center gap-2 rounded-full p-1.5 text-xs transition-colors lg:px-3 lg:py-1"
             title="全局搜索精灵与快捷操作（Ctrl+K）"
+            aria-label="全局搜索精灵"
             @click="paletteOpen = true"
           >
             <svg
@@ -153,8 +157,8 @@ async function logout(): Promise<void> {
               <circle cx="11" cy="11" r="7" />
               <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
             </svg>
-            <span class="ink-muted">搜精灵</span>
-            <kbd class="tint-neutral rounded px-1 py-px text-[10px]">Ctrl K</kbd>
+            <span class="hidden ink-muted lg:inline">搜精灵</span>
+            <kbd class="tint-neutral hidden rounded px-1 py-px text-[10px] lg:inline">Ctrl K</kbd>
           </button>
           <WallpaperPicker />
           <ThemeToggle />
@@ -197,7 +201,7 @@ async function logout(): Promise<void> {
       </div>
     </header>
 
-      <main class="min-h-0 flex-1">
+      <main class="flex min-h-0 flex-1 flex-col">
         <slot />
       </main>
     </div>

@@ -48,7 +48,10 @@ function title(session: SessionSummary): string {
   <!-- 侧栏是"内容会从旁边滚过去"的结构层，用 glass-region。
        原来只是一层极淡的 bg-base-content/[0.03]，几乎看不出底色——
        放在壁纸之上会变成"文字直接压在壁纸上"，可读性没有保障。 -->
-  <aside class="glass-region flex h-full w-72 flex-col">
+  <aside
+    class="glass-chrome flex h-full w-72 flex-col border-r"
+    style="border-color: var(--hairline)"
+  >
     <div class="p-3">
       <button type="button" class="btn btn-primary btn-block btn-sm" @click="emit('create')">
         + 新对话

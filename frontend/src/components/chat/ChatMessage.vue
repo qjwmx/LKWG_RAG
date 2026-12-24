@@ -34,6 +34,33 @@ const time = computed(() => {
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 })
+
+const cragBadge = computed(() => {
+  const c = props.message.crag
+  if (!c) return null
+  const tags: string[] = []
+  if (c.grade === 'correct') {
+    tags.push(c.has_domain_context ? '图鉴/图谱直出' : '证据充分')
+  } else if (c.grade === 'ambiguous') {
+    tags.push('证据偏弱')
+  } else {
+    tags.push('本地无命中')
+  }
+  if (c.retried) tags.push('已重写重检')
+  if (c.web_fallback) tags.push('联网兜底')
+  const inkClass =
+    c.grade === 'correct'
+      ? 'ink-success'
+      : c.grade === 'ambiguous'
+        ? 'ink-warning'
+        : 'ink-info'
+  const pct = Math.round((c.confidence || 0) * 100)
+  return {
+    text: `CRAG · ${tags.join(' · ')}`,
+    inkClass,
+    title: `${c.reason}（置信度 ${pct}%）`,
+  }
+})
 </script>
 
 <template>
@@ -93,6 +120,14 @@ const time = computed(() => {
           <span class="font-medium text-base-content">回答</span>
           <span v-if="message.question_type" class="tint-neutral rounded-full px-2 py-px text-[10px]">
             {{ message.question_type }}
+          </span>
+          <span
+            v-if="cragBadge"
+            class="tint-neutral rounded-full px-2 py-px text-[10px] font-medium"
+            :class="cragBadge.inkClass"
+            :title="cragBadge.title"
+          >
+            {{ cragBadge.text }}
           </span>
           <time v-if="time" class="ml-auto">{{ time }}</time>
         </div>

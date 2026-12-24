@@ -149,8 +149,7 @@ function onViewDocument(document: DocumentRecord): void {
     <!-- 内容区：glass-region 现在是**透明的**（壁纸原样显示）。
          所以这里所有文字都必须落在 .surface 卡片上，不能裸放。 -->
     <div
-      class="glass-region scrollbar-slim overflow-y-auto"
-      style="height: calc(100vh - var(--shell-header-h))"
+      class="glass-region scrollbar-slim h-full min-h-0 flex-1 overflow-y-auto"
     >
       <div class="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
         <div class="surface-elevated flex flex-wrap items-center justify-between gap-3 px-5 py-4">

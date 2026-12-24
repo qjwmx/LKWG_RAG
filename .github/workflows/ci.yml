@@ -36,6 +36,9 @@ jobs:
       - name: Run pytest
         run: python -m pytest -q
 
+      - name: Run 30-case offline golden RAG eval gate
+        run: python scripts/eval_rag.py --isolated --fail-under 0.85
+
   frontend-build:
     name: Frontend type-check & build (Node 22)
     runs-on: ubuntu-latest

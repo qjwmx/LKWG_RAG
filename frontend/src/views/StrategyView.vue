@@ -10,6 +10,7 @@ import PetAvatar from '@/components/roco/PetAvatar.vue'
 import AgentPipeline from '@/components/roco/AgentPipeline.vue'
 import LineupCard from '@/components/roco/LineupCard.vue'
 import LineupDetail from '@/components/roco/LineupDetail.vue'
+import GraphRadar from '@/components/roco/GraphRadar.vue'
 import MarkdownBody from '@/components/chat/MarkdownBody.vue'
 import WebToggle from '@/components/chat/WebToggle.vue'
 import { attributeStyle, statBarClass, statTier } from '@/components/roco/visual'
@@ -41,8 +42,8 @@ const {
   webNotice,
 } = storeToRefs(roco)
 
-/** 两种模式：查阵容（精确反查） / 攻略研究（五 Agent） */
-const mode = ref<'lineups' | 'research'>('lineups')
+/** 三种模式：查阵容（精确反查） / 图谱反制（PPR 多跳雷达） / 攻略研究（五 Agent） */
+const mode = ref<'lineups' | 'graph' | 'research'>('lineups')
 const question = ref('')
 const activeLineup = ref<Lineup | null>(null)
 const domainNotice = ref('')
@@ -112,6 +113,21 @@ function clearPetSelection(): void {
   void roco.loadLineups()
 }
 
+async function openLineupById(lineupId: string): Promise<void> {
+  try {
+    const { rocoApi } = await import('@/api/roco')
+    activeLineup.value = await rocoApi.lineupDetail(lineupId)
+  } catch {
+    // 加载失败时静默忽略
+  }
+}
+
+async function jumpToPetFromGraph(petName: string): Promise<void> {
+  await roco.selectPet(petName)
+  await roco.loadLineupsByPet(petName)
+  mode.value = 'lineups'
+}
+
 async function analyzeLineup(lineup: Lineup): Promise<void> {
   const memberNames =
     lineup.members?.map((m) => m.pet_name).filter(Boolean) || lineup.member_names || []
@@ -126,7 +142,7 @@ async function analyzeLineup(lineup: Lineup): Promise<void> {
 
 <template>
   <AppShell>
-    <div class="flex" style="height: calc(100vh - var(--shell-header-h))">
+    <div class="flex h-full min-h-0 flex-1">
       <!-- ============ 左栏：筛选 + 精灵网格 ============ -->
       <!-- ★ glass-chrome 而不是 glass-region：这一栏里有**裸文字**
            （"精灵图鉴"标题、筛选器的各个标签），文字底下没有卡片再兜一层。
@@ -182,6 +198,7 @@ async function analyzeLineup(lineup: Lineup): Promise<void> {
             <button
               v-for="item in [
                 { key: 'lineups', label: '阵容查询' },
+                { key: 'graph', label: '图谱反制' },
                 { key: 'research', label: '攻略研究' },
               ]"
               :key="item.key"
@@ -192,7 +209,7 @@ async function analyzeLineup(lineup: Lineup): Promise<void> {
                   ? 'tint-neutral font-medium'
                   : 'ink-subtle hover:text-base-content'
               "
-              @click="mode = item.key as 'lineups' | 'research'"
+              @click="mode = item.key as 'lineups' | 'graph' | 'research'"
             >
               {{ item.label }}
             </button>
@@ -352,8 +369,8 @@ async function analyzeLineup(lineup: Lineup): Promise<void> {
             </div>
           </div>
 
-          <!-- 骨架屏：形状与真实阵容卡一致 -->
-          <div v-if="lineupsLoading" class="grid gap-3 2xl:grid-cols-2">
+          <!-- 骨架屏：仅首屏空态展示，避免「加载更多」时整屏闪烁 -->
+          <div v-if="lineupsLoading && !lineups.length" class="grid gap-3 2xl:grid-cols-2">
             <div v-for="n in 4" :key="n" class="surface p-3">
               <div class="skeleton h-4 w-32" />
               <div class="skeleton mt-2 h-3 w-48" />
@@ -385,8 +402,38 @@ async function analyzeLineup(lineup: Lineup): Promise<void> {
                 @open="(l) => (activeLineup = l)"
               />
             </div>
+
+            <div
+              v-if="!selectedPet && lineups.length < lineupsTotal"
+              class="flex flex-col items-center gap-2 py-4"
+            >
+              <p class="text-[11px] ink-subtle">
+                已显示 {{ lineups.length }} / 共 {{ lineupsTotal }} 套阵容（按投稿时间倒序）
+              </p>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm rounded-full px-5"
+                :disabled="lineupsLoading"
+                @click="roco.loadMoreLineups()"
+              >
+                {{ lineupsLoading ? '加载中…' : `加载更多（剩余 ${lineupsTotal - lineups.length} 套）` }}
+              </button>
+            </div>
           </template>
           </div>
+        </div>
+
+        <!-- ==================== 图谱反制 ==================== -->
+        <div
+          v-else-if="mode === 'graph'"
+          class="scrollbar-slim min-h-0 flex-1 overflow-y-auto p-4 sm:p-5"
+        >
+          <GraphRadar
+            :selected-pet="selectedPet"
+            :lineup-type="lineupType"
+            @select-pet="jumpToPetFromGraph"
+            @open-lineup="openLineupById"
+          />
         </div>
 
         <!-- ==================== 攻略研究 ==================== -->

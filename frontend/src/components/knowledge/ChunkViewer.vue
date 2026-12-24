@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { knowledgeApi } from '@/api/knowledge'
 import type { ChunkRecord, DocumentRecord, SourceDoc } from '@/api/types'
 
@@ -44,12 +44,22 @@ function scrollToTarget(): void {
   el.classList.add('chunk-highlight')
 }
 
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') emit('close')
+}
+
 watch(() => props.source.document_id, load)
-onMounted(load)
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  void load()
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
-  <div class="modal modal-open" role="dialog">
+  <div class="modal modal-open" role="dialog" @click.self="emit('close')">
     <!-- 弹窗浮在正文之上，用 glass-panel：它背后是变化的正文，
          只叠半透明色会"字透字"。daisyUI 的 .modal-box 自带不透明底色，
          靠 .glass-panel 覆盖它（实测确认覆盖生效，见 README）。 -->

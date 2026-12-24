@@ -77,3 +77,18 @@ def extract_chunk_text(chunk: Any) -> str:
             for part in content
         )
     return str(content) if content else ""
+
+
+def format_llm_error(exc: Exception) -> str:
+    """把上游模型 API 异常翻译成可读中文提示（保留核心错误码，不把原始字典甩给用户）。"""
+    raw = str(exc)
+    low = raw.lower()
+    if "402" in raw or "insufficient balance" in low or "insufficient_balance" in low:
+        return "对话模型 API 余额不足（HTTP 402），请给当前模型账户充值或在 backend/.env 中更换 LLM_API_KEY 后重试。"
+    if "401" in raw or "authentication" in low or "invalid api key" in low or "incorrect api key" in low:
+        return "对话模型 API Key 无效或已过期（HTTP 401），请检查 backend/.env 中的 LLM_API_KEY。"
+    if "429" in raw or "rate limit" in low:
+        return "对话模型请求过于频繁或触发限流（HTTP 429），请稍等几秒后重试。"
+    if "timeout" in low or "timed out" in low or "connect" in low:
+        return f"连接对话模型服务超时或失败，请检查网络/代理与 LLM_BASE_URL 配置（{type(exc).__name__}）。"
+    return f"{type(exc).__name__}: {exc}"

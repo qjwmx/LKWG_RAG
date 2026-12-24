@@ -37,8 +37,8 @@
   color-scheme: light;
 
   --color-base-100: oklch(100% 0 0);
-  --color-base-200: oklch(97.6% 0.002 90);
-  --color-base-300: oklch(94.2% 0.003 90);
+  --color-base-200: oklch(96.6% 0.004 85);
+  --color-base-300: oklch(93.4% 0.005 85);
   --color-base-content: oklch(20% 0.008 260);
   --color-primary: oklch(48% 0.14 256);
   --color-primary-content: oklch(99% 0.005 256);
@@ -216,9 +216,25 @@
   --dur-base: 240ms;
 
   /* 极简风的层次靠"极浅的层次差 + 极细的边框"，不靠阴影堆叠。
-     边框用 color-mix 从 base-content 派生，明暗两套主题自动适配。 */
-  --hairline: color-mix(in oklch, var(--color-base-content) 12%, transparent);
-  --hairline-strong: color-mix(in oklch, var(--color-base-content) 22%, transparent);
+     统一使用 oklab 避免带微小色相的 base-content 与 0° 混色绕经品红。 */
+  --hairline: color-mix(in oklab, var(--color-base-content) 12%, transparent);
+  --hairline-strong: color-mix(in oklab, var(--color-base-content) 22%, transparent);
+}
+
+[data-theme="business"] {
+  /* 深色主题下浅色极淡黑影几乎不可见：改用更深的投影 + 顶部 1px 柔和内高光营造立体层次 */
+  --surface-shadow:
+    inset 0 1px 0 oklch(100% 0 0 / 0.05),
+    0 1px 2px oklch(0% 0 0 / 0.24),
+    0 4px 12px oklch(0% 0 0 / 0.2);
+  --surface-shadow-hover:
+    inset 0 1px 0 oklch(100% 0 0 / 0.09),
+    0 8px 24px oklch(0% 0 0 / 0.36),
+    0 2px 8px oklch(0% 0 0 / 0.24);
+  --surface-shadow-elevated:
+    inset 0 1px 0 oklch(100% 0 0 / 0.08),
+    0 12px 32px oklch(0% 0 0 / 0.38),
+    0 3px 10px oklch(0% 0 0 / 0.26);
 }
 
 /* =========================================================================== 壁纸与毛玻璃
@@ -402,11 +418,11 @@
  * 用 color-mix 而不是 opacity：opacity 会把子元素（图标、徽标）一起淡化，
  * 改 color 只影响文字本身。对纯文字元素两者等价，对含子元素的元素前者才是对的。 */
 @utility ink-muted {
-  color: color-mix(in oklch, var(--color-base-content) 86%, transparent);
+  color: color-mix(in oklab, var(--color-base-content) 86%, transparent);
 }
 
 @utility ink-subtle {
-  color: color-mix(in oklch, var(--color-base-content) 78%, transparent);
+  color: color-mix(in oklab, var(--color-base-content) 78%, transparent);
 }
 
 /* 统一表面：卡片/面板的基准样式。
@@ -616,9 +632,9 @@ body {
 }
 
 /* 中性小标签（"机械"这类灰底标签、计数药丸）。
- * 混 base-100 而非 transparent，理由同上。 */
+ * 混 base-100 而非 transparent，理由同上；用 oklab 避免 base-content(260°) 与 base-100(0°) 绕经品红。 */
 @utility tint-neutral {
-  background-color: color-mix(in oklch, var(--color-base-content) 9%, var(--color-base-100));
+  background-color: color-mix(in oklab, var(--color-base-content) 9%, var(--color-base-100));
 }
 
 /* --------------------------------------------------------------------------- 无障碍

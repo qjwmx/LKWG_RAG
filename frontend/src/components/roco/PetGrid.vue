@@ -83,7 +83,16 @@ const SKELETON_COUNT = 9
               size="xs"
             />
           </span>
-          <span class="text-[10px] tabular-nums ink-subtle">{{ total(pet) }}</span>
+          <span class="flex items-center gap-1 text-[10px] tabular-nums ink-subtle">
+            <span>{{ total(pet) }}</span>
+            <span
+              v-if="pet.forms && pet.forms.length > 1"
+              class="tint-neutral rounded px-1 text-[9px]"
+              :title="`共 ${pet.forms.length} 种形态：${pet.forms.join(' / ')}`"
+            >
+              {{ pet.forms.length }}形态
+            </span>
+          </span>
         </button>
       </div>
 

@@ -81,6 +81,18 @@ export interface WebSource {
   source_type: 'web'
 }
 
+export interface CragMeta {
+  grade: 'correct' | 'ambiguous' | 'incorrect'
+  confidence: number
+  reason: string
+  top_score?: number
+  lexical_coverage?: number
+  has_domain_context?: boolean
+  has_web?: boolean
+  retried?: boolean
+  web_fallback?: boolean
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -94,6 +106,8 @@ export interface ChatMessage {
   web_sources?: WebSource[]
   /** 联网失败的可读原因。**与 error 不同**——回答是好的，只是没联上网。 */
   web_error?: string
+  /** CRAG 证据置信度与自动纠错回退状态 */
+  crag?: CragMeta
   /** 流式进行中 */
   streaming?: boolean
   /** 该轮失败时的可读错误 */

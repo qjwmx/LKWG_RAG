@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps<{
   categories: string[]
@@ -23,6 +23,15 @@ const category = ref(props.categories[0] || '未分类')
 const version = ref(props.defaultVersion)
 const dragging = ref(false)
 const localError = ref('')
+
+watch(
+  () => props.categories,
+  (list) => {
+    if (list.length && !list.includes(category.value)) {
+      category.value = list[0]
+    }
+  },
+)
 
 /** accept 用 .ext 形式。后端按扩展名校验，这里保持一致，
  *  让用户在选文件阶段就被挡住，而不是上传完才失败。 */

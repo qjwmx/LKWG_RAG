@@ -112,6 +112,52 @@ export interface DomainStats {
   lineup_filter_options: string[]
 }
 
+export interface GraphPetCandidate {
+  name: string
+  attributes: string[]
+  stats: Record<string, number>
+  stats_total: number
+  stats_spd: number
+  effective_spd: number
+  speed_via_skill: boolean
+  top_used_skills: Array<{ name: string; count: number }>
+  score: number
+  reasons: string[]
+}
+
+export interface GraphLineupCandidate {
+  id: string
+  title: string
+  lineup_type: string
+  author: string
+  blood_magic: string
+  member_names: string[]
+  matched_anchors: string[]
+  matched_candidates: string[]
+  score: number
+}
+
+export interface GraphQueryResult {
+  triggered: boolean
+  seeds: {
+    pets?: string[]
+    skills?: string[]
+    types?: string[]
+    tactical_tags?: string[]
+    counter_types?: string[]
+    synergy_pets?: string[]
+  }
+  constraints: {
+    min_speed?: number
+    min_total?: number
+    counter_intent?: boolean
+    synergy_intent?: boolean
+  }
+  pets: GraphPetCandidate[]
+  lineups: GraphLineupCandidate[]
+  notice: string
+}
+
 /** 攻略模式：五 Agent 流水线事件 */
 export type AgentName = 'Planner' | 'Researcher' | 'Analyst' | 'Writer' | 'Reviewer'
 

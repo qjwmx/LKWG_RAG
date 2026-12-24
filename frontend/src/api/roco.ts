@@ -3,6 +3,7 @@ import { getToken } from './http'
 import type {
   AttributeCount,
   DomainStats,
+  GraphQueryResult,
   Lineup,
   Pet,
   Skill,
@@ -79,6 +80,22 @@ export const rocoApi = {
 
   /** 联网可用性。前端据此决定「允许联网」按钮能不能点。 */
   webStatus: () => get<WebStatus>('/strategy/web_status'),
+
+  // ---------------------------------------------------------------- 领域知识图谱多跳检索
+  graphQuery: (params: {
+    q: string
+    target_pet?: string
+    lineup_type?: string
+    top_pets?: number
+    top_lineups?: number
+  }) =>
+    get<GraphQueryResult>('/graph/query', {
+      q: params.q,
+      target_pet: params.target_pet || '',
+      lineup_type: params.lineup_type || 'pvp',
+      top_pets: params.top_pets ?? 8,
+      top_lineups: params.top_lineups ?? 4,
+    }),
 }
 
 /**

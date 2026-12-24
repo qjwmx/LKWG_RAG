@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { chatApi } from '@/api'
 import { rocoApi } from '@/api/roco'
 import { streamChat } from '@/api/sse'
-import type { ChatMessage, SessionSummary, SourceDoc, WebSource } from '@/api/types'
+import type { ChatMessage, CragMeta, SessionSummary, SourceDoc, WebSource } from '@/api/types'
 import type { WebStatus } from '@/api/roco-types'
 import { applyAgentStatus, emptyAgents, finishAgents, type AgentRuntime } from '@/agents'
 import type { AgentName } from '@/api/roco-types'
@@ -208,8 +208,12 @@ export const useChatStore = defineStore('chat', () => {
             return
           }
           if (event.type === 'artifact') {
-            // 拆解结果等结构化产物：目前只在进度面板里体现为"已完成"，
-            // 不单独渲染卡片，避免和引用卡片抢注意力。
+            const payload = event.payload as Record<string, unknown> | undefined
+            if (event.kind === 'crag' && payload) {
+              patchMessage(assistantMessage.id, { crag: payload as unknown as CragMeta })
+            } else if (event.kind === 'analysis' && payload && payload.crag) {
+              patchMessage(assistantMessage.id, { crag: payload.crag as CragMeta })
+            }
             return
           }
           if (event.type === 'reset') {

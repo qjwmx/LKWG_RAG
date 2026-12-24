@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 
 from sqlalchemy import Integer, func, literal, or_, select, Text
@@ -36,6 +37,51 @@ MAX_LINEUPS_PER_PET = 50
 # --------------------------------------------------------------------------- 精灵 / 技能
 
 
+# 默认形态优先级：同一精灵存在多个形态时，图鉴列表只展示 1 张代表卡（附带 forms 形态列表），
+# 避免「棋契陛下 ×9」「鸭吉吉国王 ×7」在左侧图鉴网格里出现大量同名、同头像的重复卡片。
+_DEFAULT_FORMS = frozenset(
+    {"", "平常的样子", "本来的样子", "草地附近的样子", "极昼的样子", "上弦的样子"}
+)
+
+
+def _pet_canonical_rank(record: PetRecord) -> tuple:
+    """越小越优先作为该精灵在图鉴列表里的代表行。"""
+    form = (record.form or "").strip()
+    is_blank = 0 if form == "" else 1
+    is_default = 0 if form in _DEFAULT_FORMS else 1
+    has_img = 0 if (record.image_url or "").strip() else 1
+    return (is_blank, is_default, has_img, -int(record.stats_total or 0), record.no, record.insert_seq)
+
+
+def _collapse_pet_forms(rows: list[PetRecord]) -> list[dict]:
+    """按精灵基础名合并多形态行：每个精灵只返回 1 条代表记录，并在 ``forms`` 中保留全部形态名。"""
+    grouped: dict[str, list[PetRecord]] = {}
+    for row in rows:
+        grouped.setdefault(row.name, []).append(row)
+
+    collapsed: list[dict] = []
+    for group in grouped.values():
+        group.sort(key=_pet_canonical_rank)
+        rep = group[0]
+        data = _pet_to_dict(rep)
+        forms = list(dict.fromkeys(r.form for r in group if (r.form or "").strip()))
+        data["forms"] = forms
+        collapsed.append(data)
+    return collapsed
+
+
+def _sort_pet_dicts(items: list[dict], sort: str) -> list[dict]:
+    if sort == "total_desc":
+        return sorted(items, key=lambda p: (-int((p.get("stats") or {}).get("total") or 0), p["no"], p["name"]))
+    if sort == "total_asc":
+        return sorted(items, key=lambda p: (int((p.get("stats") or {}).get("total") or 0), p["no"], p["name"]))
+    if sort == "speed_desc":
+        return sorted(items, key=lambda p: (-int((p.get("stats") or {}).get("spd") or 0), p["no"], p["name"]))
+    if sort == "name":
+        return sorted(items, key=lambda p: (p["name"], p["no"]))
+    return sorted(items, key=lambda p: (p["no"], p["name"]))
+
+
 def list_pets(
     keyword: str = "",
     attributes: list[str] | None = None,
@@ -44,7 +90,7 @@ def list_pets(
     limit: int = 100,
     offset: int = 0,
 ) -> list[dict]:
-    """图鉴列表，支持**属性筛选与排序**。
+    """图鉴列表，支持**属性筛选与排序**（按精灵名自动合并多形态，避免重复卡片与重复头像）。
 
     ``attributes`` 是**任一命中**（OR）而不是全部命中：用户勾「火 + 水」
     通常是想看这两系都有哪些精灵，而不是找同时是火水的双属性精灵
@@ -56,48 +102,25 @@ def list_pets(
     if min_total > 0:
         stmt = stmt.where(PetRecord.stats_total >= min_total)
     if attributes:
-        # **不能对 JSON 列做 LIKE 匹配属性名**：SQLAlchemy 把非 ASCII 存成
-        # 转义形式（「火」存成 `["\u706b"]`），用 LIKE '%火%' 永远匹配不到，
-        # 而且不报错——只是筛选结果恒为空，看起来像"这个属性没有精灵"。
-        #
-        # 改用预先算好的空格分隔列 ``attributes_text``（如 "光 龙"），
-        # 配前后空格做**整词匹配**：'% 火 %' 不会误伤，且 SQLite 与
-        # PostgreSQL 语法一致，不需要写两套 JSON 函数。
         clauses = [
             literal(" ").concat(PetRecord.attributes_text).concat(" ").like(f"% {a} %")
             for a in attributes
         ]
         stmt = stmt.where(or_(*clauses))
 
-    stmt = _apply_pet_sort(stmt, sort)
-    stmt = stmt.limit(limit).offset(offset)
     with transaction() as session:
         rows = session.execute(stmt).scalars().all()
-    return [_pet_to_dict(r) for r in rows]
 
-
-def _apply_pet_sort(stmt, sort: str):
-    """排序。
-
-    **必须带稳定的次级排序键**（no）：只按 total 排时，同分的精灵顺序
-    由数据库决定，翻页会看到重复或漏项。
-    """
-    if sort == "total_desc":
-        return stmt.order_by(PetRecord.stats_total.desc(), PetRecord.no.asc())
-    if sort == "total_asc":
-        return stmt.order_by(PetRecord.stats_total.asc(), PetRecord.no.asc())
-    if sort == "speed_desc":
-        return stmt.order_by(PetRecord.stats_spd.desc(), PetRecord.no.asc())
-    if sort == "name":
-        return stmt.order_by(PetRecord.name.asc(), PetRecord.no.asc())
-    return stmt.order_by(PetRecord.no.asc(), PetRecord.form.asc())
+    items = _collapse_pet_forms(rows)
+    items = _sort_pet_dicts(items, sort)
+    return items[offset : offset + limit]
 
 
 def count_pets(
     keyword: str = "", attributes: list[str] | None = None, min_total: int = 0
 ) -> int:
-    """与 ``list_pets`` 用同一套筛选条件计数，避免"显示 20 条但说共 465 只"。"""
-    stmt = select(func.count()).select_from(PetRecord)
+    """与 ``list_pets`` 用同一套筛选条件按精灵名去重计数，避免"显示 20 条但说共 608 只"。"""
+    stmt = select(func.count(func.distinct(PetRecord.name))).select_from(PetRecord)
     if keyword:
         stmt = stmt.where(PetRecord.name.like(f"%{keyword.strip()}%"))
     if min_total > 0:
@@ -109,24 +132,26 @@ def count_pets(
         ]
         stmt = stmt.where(or_(*clauses))
     with transaction() as session:
-        return session.execute(stmt).scalar() or 0
+        return int(session.execute(stmt).scalar() or 0)
 
 
 def attribute_counts() -> list[dict]:
-    """各属性有多少只精灵。前端筛选面板显示数量用。"""
+    """各属性有多少只独立精灵（按精灵名去重，与 ``list_pets`` / ``count_pets`` 口径一致）。"""
     from app.domain.roco import ALL_TYPES
 
     with transaction() as session:
-        rows = session.execute(select(PetRecord.attributes)).all()
-    counter: Counter[str] = Counter()
-    for (attrs,) in rows:
+        rows = session.execute(select(PetRecord.name, PetRecord.attributes)).all()
+    pets_by_attr: dict[str, set[str]] = {}
+    for name, attrs in rows:
+        if not name:
+            continue
         for attr in attrs or []:
-            counter[attr] += 1
+            pets_by_attr.setdefault(attr, set()).add(name)
     # 按 ALL_TYPES 的顺序返回，界面上顺序稳定
     return [
-        {"type": t, "count": counter.get(t, 0)}
+        {"type": t, "count": len(pets_by_attr.get(t, ()))}
         for t in ALL_TYPES
-        if counter.get(t, 0) > 0
+        if pets_by_attr.get(t)
     ]
 
 
@@ -222,6 +247,21 @@ def list_skills(keyword: str = "", limit: int = 100) -> list[dict]:
 # --------------------------------------------------------------------------- 阵容反查（核心）
 
 
+_DATE_PARTS_RE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
+
+
+def _submitted_sort_key(submitted_at: str) -> tuple[int, int, int]:
+    """把不规整投稿日期（如 '2026-5-6' 与 '2026-12-24'）解析为可按时间排序的元组。
+
+    不能直接按字符串 DESC 排序：字典序里 '2026-9-12' > '2026-5-8' > '2026-12-24'，
+    会导致 12 月最新抓取的阵容全部沉到列表最底部。
+    """
+    m = _DATE_PARTS_RE.search(submitted_at or "")
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
 def find_lineups_by_pet(
     pet_name: str,
     lineup_type: str = "pvp",
@@ -243,15 +283,14 @@ def find_lineups_by_pet(
         select(LineupRecord)
         .join(LineupMemberRecord, LineupMemberRecord.lineup_id == LineupRecord.id)
         .where(LineupMemberRecord.pet_base_name == base)
-        .order_by(LineupRecord.submitted_at.desc(), LineupRecord.insert_seq.asc())
-        .limit(limit)
     )
     if lineup_type and lineup_type != "全部":
         stmt = stmt.where(LineupRecord.lineup_type == lineup_type)
 
     with transaction() as session:
         rows = session.execute(stmt).scalars().unique().all()
-    return _attach_member_images([_lineup_to_dict(r) for r in rows])
+    rows.sort(key=lambda r: (_submitted_sort_key(r.submitted_at), -int(r.insert_seq or 0)), reverse=True)
+    return _attach_member_images([_lineup_to_dict(r) for r in rows[:limit]])
 
 
 def get_lineup(lineup_id: str) -> dict | None:
@@ -384,9 +423,7 @@ def list_lineups(
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict]:
-    stmt = select(LineupRecord).order_by(
-        LineupRecord.submitted_at.desc(), LineupRecord.insert_seq.asc()
-    )
+    stmt = select(LineupRecord)
     if lineup_type and lineup_type != "全部":
         stmt = stmt.where(LineupRecord.lineup_type == lineup_type)
     if keyword:
@@ -394,10 +431,10 @@ def list_lineups(
         stmt = stmt.where(
             or_(LineupRecord.title.like(pattern), LineupRecord.intro.like(pattern))
         )
-    stmt = stmt.limit(limit).offset(offset)
     with transaction() as session:
         rows = session.execute(stmt).scalars().all()
-    return _attach_member_images([_lineup_to_dict(r) for r in rows])
+    rows.sort(key=lambda r: (_submitted_sort_key(r.submitted_at), -int(r.insert_seq or 0)), reverse=True)
+    return _attach_member_images([_lineup_to_dict(r) for r in rows[offset : offset + limit]])
 
 
 def count_lineups(lineup_type: str = "pvp") -> int:

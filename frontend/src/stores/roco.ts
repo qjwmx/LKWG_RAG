@@ -190,10 +190,28 @@ export const useRocoStore = defineStore('roco', () => {
   async function loadLineups(keyword = ''): Promise<void> {
     lineupsLoading.value = true
     try {
-      const result = await rocoApi.lineups(lineupType.value, keyword, 40)
+      const result = await rocoApi.lineups(lineupType.value, keyword, 40, 0)
       lineups.value = result.lineups
       lineupsTotal.value = result.total
       teammates.value = []
+    } finally {
+      lineupsLoading.value = false
+    }
+  }
+
+  async function loadMoreLineups(): Promise<void> {
+    if (lineupsLoading.value || selectedPet.value || lineups.value.length >= lineupsTotal.value) {
+      return
+    }
+    lineupsLoading.value = true
+    try {
+      const result = await rocoApi.lineups(lineupType.value, '', 40, lineups.value.length)
+      if (result.lineups.length) {
+        const seen = new Set(lineups.value.map((l) => l.id))
+        const appended = result.lineups.filter((l) => !seen.has(l.id))
+        lineups.value = [...lineups.value, ...appended]
+      }
+      lineupsTotal.value = result.total
     } finally {
       lineupsLoading.value = false
     }
@@ -414,6 +432,7 @@ export const useRocoStore = defineStore('roco', () => {
     selectPet,
     loadLineupsByPet,
     loadLineups,
+    loadMoreLineups,
     setLineupType,
     research,
     stopResearch,

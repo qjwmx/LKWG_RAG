@@ -35,6 +35,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           python -m pytest -q
+          python scripts/eval_rag.py --isolated --fail-under 0.85
 
       - name: Setup Node 22
         uses: actions/setup-node@v4

@@ -808,7 +808,7 @@ def generate(state: RagState) -> dict:
         response = model.invoke(messages)
     except Exception as exc:  # noqa: BLE001 - 模型不可用要转成可读错误
         logger.exception("模型调用失败（session_id=%s）", state.get("session_id"))
-        return {"error": f"{type(exc).__name__}: {exc}"}
+        return {"error": agent_common.format_llm_error(exc)}
 
     content = response.content
     if isinstance(content, list):
@@ -1298,8 +1298,8 @@ def fast_retrieve(state: RagState) -> dict:
 
 
 def route_after_generate(state: RagState) -> str:
-    """快速模式跳过 Reviewer 复核，直接落库。"""
-    if state.get("fast_mode"):
+    """快速模式或已发生上游模型报错时跳过 Reviewer 复核，直接落库并结束。"""
+    if state.get("fast_mode") or state.get("error"):
         return "persist"
     return "reviewer"
 

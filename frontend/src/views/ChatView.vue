@@ -84,14 +84,13 @@ function onOpenSource(source: SourceDoc): void {
   <AppShell>
     <!-- daisyUI drawer：侧栏与内容必须是同一个 drawer 下的兄弟节点，
          这是该组件最常见的踩坑点（放错层级会导致侧栏盖不住内容）。 -->
-    <div class="drawer h-full">
-      <input v-model="drawerOpen" type="checkbox" class="drawer-toggle" />
+    <div class="drawer lg:drawer-open h-full min-h-0 flex-1 overflow-hidden">
+      <input id="session-drawer" v-model="drawerOpen" type="checkbox" class="drawer-toggle" />
 
       <!-- drawer-content 是"内容区"这一结构层：用 glass-region，
            让消息列表压在磨砂玻璃上而不是直接压在壁纸上。 -->
       <div
-        class="drawer-content glass-region flex flex-col"
-        style="height: calc(100vh - var(--shell-header-h))"
+        class="drawer-content glass-region flex h-full min-h-0 flex-col"
       >
         <!-- 移动端才显示的开抽屉按钮 -->
         <div
@@ -171,8 +170,8 @@ function onOpenSource(source: SourceDoc): void {
         </ChatComposer>
       </div>
 
-      <!-- 侧栏：桌面端常驻，移动端作为抽屉 -->
-      <div class="drawer-side z-30">
+      <!-- 侧栏：桌面端常驻，移动端作为抽屉（限定 h-full 防止 daisyUI 默认 100vh 顶出视口） -->
+      <div class="drawer-side z-30 h-full">
         <label for="session-drawer" class="drawer-overlay" @click="drawerOpen = false" />
         <SessionDrawer
           :sessions="sessions"
