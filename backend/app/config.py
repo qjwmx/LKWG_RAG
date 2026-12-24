@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     crag_correct_score: float = 0.45
     crag_correct_coverage: float = 0.55
 
+    # ------------------------------------------------------------------ PostgreSQL pgvector
+    # 开启后在 PostgreSQL + pgvector 环境下自动使用原生 halfvec(EMBEDDING_DIM) + HNSW 索引，
+    # 避免把全表向量拉入 Python 内存；SQLite 或未安装扩展的 PostgreSQL 自动优雅回退。
+    pgvector_enabled: bool = True
+
     # ------------------------------------------------------------------ CORS 与前端托管
     # 逗号分隔的允许来源，默认 "*" 保持开箱即用；对外部署请收紧为实际前端域名。
     cors_allow_origins: str = "*"

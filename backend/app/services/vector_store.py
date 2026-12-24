@@ -514,6 +514,21 @@ def _search(
         return []
     q_unit = query_vector / query_norm
 
+    from app.services import pgvector_backend
+
+    if settings.pgvector_enabled and pgvector_backend.is_pgvector_ready(get_engine()):
+        pg_hits = _search_pgvector(
+            query=query,
+            q_unit=q_unit,
+            category=category,
+            requester=requester,
+            include_all=include_all,
+            top_k=top_k,
+            version=version,
+        )
+        if pg_hits is not None:
+            return pg_hits
+
     index = _load_corpus_index(category, requester, include_all, version=version)
     if index.size == 0:
         return []
@@ -618,6 +633,226 @@ def _search(
     return hits
 
 
+_text_index_lock = threading.Lock()
+_text_index_cache: OrderedDict[tuple, _CorpusIndex] = OrderedDict()
+
+
+def _load_text_only_index(
+    category: str,
+    requester: str,
+    include_all: bool,
+    *,
+    version: str = "",
+) -> _CorpusIndex:
+    """加载轻量纯文本 BM25 索引（不读取 BYTEA 向量列，节省 ~90% 内存），专供 pgvector 混合检索使用。"""
+    ver_filter = (version or "").strip()
+    if ver_filter == "全部":
+        ver_filter = ""
+    vis_key = "*" if include_all else f"u:{requester}"
+    cache_key = (
+        id(get_engine()),
+        local_epoch(),
+        corpus_version(),
+        category or "全部",
+        ver_filter,
+        vis_key,
+    )
+    with _text_index_lock:
+        cached = _text_index_cache.get(cache_key)
+        if cached is not None:
+            _text_index_cache.move_to_end(cache_key)
+            return cached
+
+    stmt = (
+        select(DocumentChunk.document_id, DocumentChunk.chunk_index, DocumentChunk.content)
+        .join(DocumentRecord, DocumentRecord.id == DocumentChunk.document_id)
+        .where(DocumentRecord.status == "success")
+    )
+    if category and category != "全部":
+        stmt = stmt.where(DocumentRecord.category == category)
+    if ver_filter:
+        stmt = stmt.where(DocumentRecord.version == ver_filter)
+    visibility = _visibility_clause(requester, include_all)
+    if visibility is not None:
+        stmt = stmt.where(visibility)
+
+    with transaction() as session:
+        rows = session.execute(stmt).all()
+
+    keys: list[tuple[str, int]] = []
+    contents: list[str] = []
+    postings_map: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    doc_lens_list: list[int] = []
+    for r in rows:
+        doc_idx = len(keys)
+        keys.append((r[0], int(r[1])))
+        content = r[2] or ""
+        contents.append(content)
+        tokens = _bm25_tokens(content)
+        doc_lens_list.append(len(tokens))
+        counts = Counter(tokens)
+        for ch, tf in Counter(c for c in content.lower() if "\u4e00" <= c <= "\u9fff").items():
+            if ch not in counts:
+                counts[ch] = tf
+        for tok, tf in counts.items():
+            postings_map[tok].append((doc_idx, tf))
+
+    doc_lens = np.asarray(doc_lens_list, dtype=np.float32)
+    avgdl = float(doc_lens.mean()) if doc_lens.size > 0 else 0.0
+    empty_matrix = np.zeros((len(keys), 0), dtype=np.float32)
+    idx = _CorpusIndex(
+        keys=keys,
+        contents=contents,
+        norm_matrix=empty_matrix,
+        postings=dict(postings_map),
+        doc_lens=doc_lens,
+        avgdl=avgdl,
+    )
+
+    with _text_index_lock:
+        _text_index_cache[cache_key] = idx
+        _text_index_cache.move_to_end(cache_key)
+        while len(_text_index_cache) > 16:
+            _text_index_cache.popitem(last=False)
+    return idx
+
+
+def _search_pgvector(
+    *,
+    query: str,
+    q_unit: np.ndarray,
+    category: str,
+    requester: str,
+    include_all: bool,
+    top_k: int,
+    version: str = "",
+) -> list[SearchHit] | None:
+    """PostgreSQL pgvector HNSW 原生稠密检索 + 轻量纯文本 BM25 RRF 融合。
+
+    返回 ``None`` 表示 pgvector 列尚未回填，由调用方平滑退回进程内 numpy 矩阵。
+    """
+    from app.services import pgvector_backend
+    from app.services.embeddings import is_degraded
+
+    pool_size = max(top_k * 4, 20)
+    dense_rows = pgvector_backend.dense_search_pgvector(
+        q_unit,
+        category=category,
+        requester=requester,
+        include_all=include_all,
+        version=version,
+        pool_size=pool_size,
+    )
+    if not dense_rows:
+        # 区分"真没数据"与"尚未回填 embedding_vec"：若有可检索切片但 HNSW 为空，退回内存矩阵
+        if _count_searchable(category, requester, include_all, version=version) > 0:
+            return None
+        return []
+
+    degraded = is_degraded()
+    dense_w = 0.25 if (degraded and settings.hybrid_search_enabled) else 1.0
+    bm25_w = 2.0 if degraded else 1.0
+
+    # 按 (document_id, chunk_index) 统一融合 HNSW 稠密结果与纯文本 BM25 结果
+    rrf: dict[tuple[str, int], float] = {}
+    dense_map: dict[tuple[str, int], float] = {}
+    cov_map: dict[tuple[str, int], float] = {}
+    content_map: dict[tuple[str, int], str] = {}
+
+    for rank, row in enumerate(dense_rows, start=1):
+        key = (row["document_id"], row["chunk_index"])
+        rrf[key] = dense_w / (_RRF_K + rank)
+        dense_map[key] = row["dense_score"]
+        content_map[key] = row["content"]
+
+    if settings.hybrid_search_enabled:
+        text_idx = _load_text_only_index(category, requester, include_all, version=version)
+        if text_idx.size > 0:
+            bm25, coverage = text_idx._bm25_and_coverage(query)
+            # 先把 dense 命中的词法覆盖率补齐
+            key_to_pos = {k: i for i, k in enumerate(text_idx.keys)}
+            for k in list(dense_map.keys()):
+                pos = key_to_pos.get(k)
+                if pos is not None:
+                    cov_map[k] = float(coverage[pos])
+
+            bm25_top = [i for i in _top_indices(bm25, min(text_idx.size, pool_size)) if bm25[i] > 0.0]
+            for rank, pos in enumerate(bm25_top, start=1):
+                k = text_idx.keys[pos]
+                rrf[k] = rrf.get(k, 0.0) + bm25_w / (_RRF_K + rank)
+                cov_map[k] = float(coverage[pos])
+                if k not in content_map:
+                    content_map[k] = text_idx.contents[pos]
+
+    candidates = sorted(rrf.keys(), key=lambda k: (-rrf[k], -dense_map.get(k, 0.0)))
+
+    min_dense = _effective_min_dense_score()
+    min_cov = float(settings.retrieval_min_lexical_coverage)
+    candidates = [
+        k
+        for k in candidates
+        if dense_map.get(k, -1.0) >= min_dense or (min_cov > 0 and cov_map.get(k, 0.0) >= min_cov)
+    ]
+    if not candidates:
+        return []
+
+    # 精确正文去重
+    deduped: list[tuple[str, int]] = []
+    seen_text: set[str] = set()
+    for k in candidates:
+        norm_txt = content_map.get(k, "").strip()
+        if norm_txt in seen_text:
+            continue
+        seen_text.add(norm_txt)
+        deduped.append(k)
+        if len(deduped) >= top_k:
+            break
+
+    if not deduped:
+        return []
+
+    # 两阶段回表：只取胜出的 <= top_k 份文档元数据
+    doc_ids = list({k[0] for k in deduped})
+    with transaction() as session:
+        doc_rows = (
+            session.execute(
+                select(
+                    DocumentRecord.id,
+                    DocumentRecord.title,
+                    DocumentRecord.category,
+                    DocumentRecord.version,
+                    DocumentRecord.file_name,
+                    DocumentRecord.owner,
+                    DocumentRecord.scope,
+                ).where(DocumentRecord.id.in_(doc_ids))
+            )
+            .all()
+        )
+    doc_meta = {r.id: r for r in doc_rows}
+
+    hits: list[SearchHit] = []
+    for key in deduped:
+        doc_id, chunk_idx = key
+        meta = doc_meta.get(doc_id)
+        if meta is None:
+            continue
+        hits.append(
+            SearchHit(
+                document_id=doc_id,
+                chunk_index=chunk_idx,
+                content=content_map.get(key, ""),
+                score=round(float(dense_map.get(key, rrf.get(key, 0.0))), 4),
+                title=meta.title,
+                category=meta.category,
+                version=meta.version,
+                file_name=meta.file_name,
+                owner=meta.owner,
+                scope=meta.scope,
+            )
+        )
+    return hits
+
+
 def count_searchable(
     category: str = "全部",
     requester: str = "",
@@ -692,6 +927,11 @@ def add_chunks(document_id: str, chunks: list[str], embeddings: list[list[float]
                     embedding=vectors[index],
                 )
             )
+        from app.services import pgvector_backend
+
+        if pgvector_backend.is_pgvector_ready(get_engine()):
+            session.flush()
+            pgvector_backend.update_chunk_vectors_in_session(session, document_id, vectors)
     # ★ 语料变了：让所有检索结果缓存立即失效。
     # 放在这里而不是调用方，是因为**任何**写切片的路径都必须失效缓存；
     # 靠调用方记得调，早晚会漏一处，而漏掉的表现是"上传成功但搜不到新内容"。

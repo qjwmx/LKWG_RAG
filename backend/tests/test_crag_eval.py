@@ -114,3 +114,15 @@ def test_golden_dataset_schema():
     assert categories == {"mechanism_qa", "pet_lookup", "multihop_graph", "lineup_qa", "unanswerable"}
     ids = [c["id"] for c in cases]
     assert len(ids) == len(set(ids))
+
+
+def test_pgvector_backend_helpers_and_sqlite_graceful_skip():
+    import numpy as np
+    from app.services import pgvector_backend
+
+    vec_str = pgvector_backend.format_halfvec(np.array([0.5, -1.25, 0.0], dtype=np.float32))
+    assert vec_str == "[0.5,-1.25,0]"
+    # 测试环境为 SQLite，pgvector 必须优雅跳过且返回 False
+    assert pgvector_backend.is_pgvector_ready() is False
+    assert pgvector_backend.ensure_pgvector_schema() is False
+

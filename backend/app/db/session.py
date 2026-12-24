@@ -121,8 +121,13 @@ def init_db() -> None:
 
     ensure_runtime_dirs()
     Base = models.Base
-    Base.metadata.create_all(bind=get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(bind=engine)
     _ensure_columns()
+    if engine.dialect.name == "postgresql":
+        from app.services import pgvector_backend
+
+        pgvector_backend.ensure_pgvector_schema(engine)
 
 
 # 已发布之后新增的列。**必须在这里登记**，否则老库上跑起来会

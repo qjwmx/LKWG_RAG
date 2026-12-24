@@ -176,7 +176,7 @@ def create_app() -> FastAPI:
             "企业内部制度与流程问答服务。问答走 OpenAI 兼容的对话模型，"
             "嵌入走任意 OpenAI 兼容的嵌入服务，持久化默认 SQLite。"
         ),
-        version="1.1.0",
+        version="1.2.0",
         lifespan=lifespan,
     )
 
